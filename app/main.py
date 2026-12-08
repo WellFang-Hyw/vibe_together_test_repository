@@ -129,7 +129,9 @@ def ingest(payload: dict) -> dict:
 
         # 4) 蒸馏 + 归并 + 发布
         claims, errors = extract_claims(cleaned)
-        decisions = merge_mod.decide(conn, claims, repo=session_meta.get("repo")) if claims else []
+        # 孤儿会话（无 remote）不做归并：没有项目坐标系，合并等于乱并
+        repo_key = session_meta.get("repo")
+        decisions = merge_mod.decide(conn, claims, repo=repo_key) if (claims and repo_key) else []
         results = (publish_mod.publish_claims(sid, author_id, claims, anchors,
                                               conn=conn, decisions=decisions,
                                               repo=session_meta.get("repo"))
@@ -144,6 +146,8 @@ def ingest(payload: dict) -> dict:
     return {
         "session_id": sid,
         "gated_out": False,
+        "orphan": not project_key,
+        "project": project_key,
         "gate": gate_reason,
         "redaction_hits": sorted(set(redaction_hits)),
         "anchors": {
@@ -186,6 +190,30 @@ def get_claim(claim_id: int) -> dict:
                WHERE e.claim_id=? ORDER BY e.id""", (claim_id,)).fetchall()
     return {"claim": {**dict(row), "code_ref": loads(row["code_ref"])},
             "revisions": [dict(r) for r in revs], "evidence": [dict(e) for e in evs]}
+
+
+@app.post("/api/sessions/{session_id}/assign")
+def assign_project(session_id: int, payload: dict) -> dict:
+    """给孤儿会话指派项目，把它的 claim 重新激活。不重跑蒸馏，不花 LLM。"""
+    key = normalize_remote(payload.get("remote"))
+    if not key:
+        raise HTTPException(400, "remote 无法归一化，需形如 https://host/owner/repo")
+    with connect() as conn:
+        if not conn.execute("SELECT 1 FROM sessions WHERE id=?", (session_id,)).fetchone():
+            raise HTTPException(404, "session not found")
+        conn.execute(
+            "UPDATE sessions SET repo=?, remote=?, binding_src='manual' WHERE id=?",
+            (key, payload.get("remote"), session_id),
+        )
+        ids = [r["claim_id"] for r in conn.execute(
+            "SELECT DISTINCT claim_id FROM claim_evidence WHERE session_id=?", (session_id,))]
+        n = 0
+        for cid in ids:
+            cur = conn.execute(
+                "UPDATE claims SET repo=?, state='active', updated_at=datetime('now') "
+                "WHERE id=? AND state='orphan'", (key, cid))
+            n += cur.rowcount
+    return {"session_id": session_id, "project": key, "reactivated": n}
 
 
 @app.post("/api/sessions/{session_id}/withdraw")
@@ -312,7 +340,9 @@ def index(request: Request, repo: str | None = None, kind: str | None = None,
 
     # ── 筛选 ──
     view = claims
-    if repo:
+    if repo == "__orphan__":
+        view = [c for c in view if not c.get("repo")]
+    elif repo:
         view = [c for c in view if (c.get("repo") or "") == repo]
     if kind:
         view = [c for c in view if c["kind"] == kind]
@@ -336,6 +366,7 @@ def index(request: Request, repo: str | None = None, kind: str | None = None,
         "active": sum(1 for c in claims if c["state"] == "active"),
         "filtered": sum(1 for c in claims if c["state"] == "filtered"),
         "superseded": sum(1 for c in claims if c["state"] == "superseded"),
+        "orphan": sum(1 for c in claims if c["state"] == "orphan"),
         "sessions": len(sessions),
         "gated": sum(1 for s in sessions if s["status"] == "gated_out"),
         "projects": len(projects),

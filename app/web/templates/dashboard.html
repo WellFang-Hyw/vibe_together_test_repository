@@ -57,6 +57,9 @@
   .proj .meta b{color:var(--ink-2);font-weight:600}
 
   /* ── 头像 ── */
+  .proj.orphan{border-style:dashed;background:#fffdf5}
+  .proj.orphan .name{color:#92400e}
+  .warnline{margin-top:10px;font-size:11.5px;color:#92400e;background:#fffbeb;border-radius:6px;padding:4px 8px}
   .avs{display:flex;margin-top:12px}
   .av{width:24px;height:24px;border-radius:50%;background:var(--accent-soft);color:var(--accent);font-size:11px;
       display:grid;place-items:center;font-weight:600;margin-left:-6px;border:2px solid var(--card)}
@@ -135,7 +138,7 @@
 <div class="wrap">
 
   <div class="kpis">
-    <div class="kpi"><div class="n">{{ stats.claims }}</div><div class="l">claim 总数</div><div class="s">{{ stats.active }} active · {{ stats.filtered }} filtered</div></div>
+    <div class="kpi"><div class="n">{{ stats.claims }}</div><div class="l">claim 总数</div><div class="s">{{ stats.active }} active · {{ stats.filtered }} filtered · {{ stats.orphan }} 未归属</div></div>
     <div class="kpi"><div class="n">{{ stats.projects }}</div><div class="l">项目</div><div class="s">{{ stats.sessions }} 次会话投递</div></div>
     <div class="kpi"><div class="n">{{ stats.people }}</div><div class="l">提交人员</div><div class="s">{{ stats.gated }} 次被门禁拦下</div></div>
     <div class="kpi"><div class="n">{{ stats.superseded }}</div><div class="l">已归并</div><div class="s">保留可查，不删除</div></div>
@@ -146,7 +149,7 @@
     <div class="sec-head"><h2>项目分类</h2><span class="hint">按仓库路径归集，点进卡片筛选该项目的 claim</span></div>
     <div class="proj-grid">
       {% for p in projects %}
-      <a class="proj" href="/?repo={{ p.key }}">
+      <a class="proj {% if not p.key %}orphan{% endif %}" href="/?repo={{ p.key or '__orphan__' }}">
         <div class="top">
           <div style="min-width:0">
             <div class="name">{{ p.name }}</div>
@@ -164,6 +167,7 @@
           <span>高影响面 <b>{{ p.high }}</b></span>
           <span>贡献者 <b>{{ p.people|length }}</b></span>
         </div>
+        {% if not p.key %}<div class="warnline">无项目归属 · 不参与注入与归并 · 指派项目后可激活</div>{% endif %}
       </a>
       {% else %}
       <div class="panel empty">还没有数据。跑一次 <code>tools/ingest.mjs</code> 试试。</div>
@@ -217,7 +221,8 @@
       <select name="repo" onchange="this.form.submit()">
         <option value="">全部项目</option>
         {% for p in projects %}
-        <option value="{{ p.key }}" {% if f.repo == p.key %}selected{% endif %}>{{ p.name }}</option>
+        {% set val = p.key or '__orphan__' %}
+        <option value="{{ val }}" {% if f.repo == val %}selected{% endif %}>{{ p.name }}</option>
         {% endfor %}
       </select>
       <select name="kind" onchange="this.form.submit()">

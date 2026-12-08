@@ -136,11 +136,12 @@ def test_publish_merge_keeps_single_row(tmp_path):
         ).lastrowid
         first = [{"kind": "decision", "subject": "触发", "predicate": "来源",
                   "value": "双触发源", "scope": "全环境", "verified": False}]
-        publish.publish_claims(sid, 1, first, anchors, conn=conn)
+        publish.publish_claims(sid, 1, first, anchors, conn=conn, repo="github.com/o/r")
         second = [{"kind": "decision", "subject": "触发机制", "predicate": "分层设计",
                    "value": "双触发源：收尾 + 提交，共四层", "scope": "全环境", "verified": False}]
         decisions = [{"op": "merge", "target_id": 1}]
-        publish.publish_claims(sid, 1, second, anchors, conn=conn, decisions=decisions)
+        publish.publish_claims(sid, 1, second, anchors, conn=conn, decisions=decisions,
+                               repo="github.com/o/r")
         n = conn.execute("SELECT COUNT(*) c FROM claims WHERE state='active'").fetchone()["c"]
         row = conn.execute("SELECT * FROM claims WHERE id=1").fetchone()
     assert n == 1
@@ -177,7 +178,7 @@ def test_blast_filter_keeps_data_but_marks_filtered(tmp_path, monkeypatch):
             {"kind": "fact", "subject": "B", "predicate": "p", "value": "低影响面",
              "scope": "全环境", "verified": False, "blast_radius": "低"},
         ]
-        res = publish.publish_claims(sid, 1, claims, anchors, conn=conn)
+        res = publish.publish_claims(sid, 1, claims, anchors, conn=conn, repo="github.com/o/r")
         rows = {r["subject"]: r for r in conn.execute("SELECT * FROM claims")}
     assert res[0]["action"] == "created"
     assert res[1]["action"] == "filtered"
@@ -196,3 +197,24 @@ def test_normalize_remote_variants():
     assert normalize_remote(r"D:\Resources\dsh_huawei_workspace") is None
     assert normalize_remote("") is None
     assert project_name("github.com/owner/repo") == "owner/repo"
+
+
+def test_publish_without_repo_marks_orphan(tmp_path):
+    """没有项目归属的 claim 不能 active——它无法归并、无法按项目检索。"""
+    from app.db import init_db, connect
+    from app.pipeline import publish
+
+    db = tmp_path / "t.db"
+    init_db(db)
+    anchors = {"files_read": [], "files_written": [], "commands": [], "test_setups": []}
+    with connect(db) as conn:
+        conn.execute("INSERT INTO users (id,name) VALUES (1,'u')")
+        sid = conn.execute(
+            "INSERT INTO sessions (author_id,agent_app,capture_mode,status) VALUES (1,'dsh','plugin','received')"
+        ).lastrowid
+        res = publish.publish_claims(sid, 1, [{
+            "kind": "fact", "subject": "孤儿", "predicate": "p", "value": "v",
+            "scope": "全环境", "verified": False, "blast_radius": "high"}], anchors, conn=conn)
+        row = conn.execute("SELECT * FROM claims").fetchone()
+    assert res[0]["action"] == "orphan"
+    assert row["state"] == "orphan"

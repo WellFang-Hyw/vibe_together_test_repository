@@ -15,6 +15,7 @@ const arg = (k, d) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i
 const URL_BASE = arg('url', 'http://127.0.0.1:8000').replace(/\/$/, '');
 const AUTHOR = arg('author', 'anonymous');
 const REMOTE_OVERRIDE = arg('remote');
+const ALLOW_ORPHAN = argv.includes('--allow-orphan');
 
 // 项目身份来自远端仓，不是本地路径。取 origin，失败返回 null（服务端会记为未归属）。
 function gitRemote(cwd) {
@@ -97,12 +98,19 @@ async function post(file, dumpPath) {
   const { header, events } = toEvents(recs);
   if (!events.length) { console.log(`skip (no events): ${path.basename(file)}`); return null; }
 
+  const remote = REMOTE_OVERRIDE || header?.remote || gitRemote(header?.cwd);
+  if (!remote && !ALLOW_ORPHAN) {
+    console.log(`${path.basename(file).padEnd(34)} SKIP      不是 git 仓 / 取不到 remote；` +
+                `用 --remote <url> 指定项目，或 --allow-orphan 强制投递（会隔离，不参与注入）`);
+    return null;
+  }
+
   const body = {
     author: AUTHOR,
     agent_app: 'dsh',
     capture_mode: 'plugin',
     cwd: header?.cwd,
-    remote: REMOTE_OVERRIDE || header?.remote || gitRemote(header?.cwd),
+    remote,
     trigger: 'manual',
     events,
   };
@@ -118,6 +126,7 @@ async function post(file, dumpPath) {
   const out = await res.json();
   const n = (out.claims || []).length;
   const tag = out.gated_out ? 'GATED_OUT'
+    : out.orphan ? 'ORPHAN'
     : (out.errors && out.errors.length) ? 'ERROR'
     : n > 0 ? 'published' : 'EMPTY';
   console.log(`${path.basename(file).padEnd(34)} ${tag.padEnd(10)} claims=${n} ` +
