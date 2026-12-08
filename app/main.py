@@ -538,116 +538,104 @@ def context(files: str | None = None, limit: int | None = None, repo: str | None
 
 
 @app.get("/", response_class=HTMLResponse)
-def index(request: Request, repo: str | None = None, kind: str | None = None,
-          state: str | None = "active", blast: str | None = None, q: str | None = None):
+def index(request: Request, repo: str | None = None, view: str = "claim",
+          kind: str | None = None, state: str | None = None,
+          status: str | None = None, blast: str | None = None, q: str | None = None):
+    """三层结构：项目 → (claim|task) → 网格。"""
+    if repo == "__orphan__":
+        repo = None
     with connect() as conn:
         claims = [dict(r) for r in conn.execute(
             "SELECT * FROM claims ORDER BY updated_at DESC, id DESC").fetchall()]
         sessions = [dict(r) for r in conn.execute(
-            """SELECT s.*, u.name AS author,
-                      (SELECT COUNT(*) FROM claim_evidence e WHERE e.session_id=s.id) AS claim_count
-               FROM sessions s LEFT JOIN users u ON u.id=s.author_id
-               ORDER BY s.id DESC LIMIT 60""").fetchall()]
-        authors_of: dict[int, list[str]] = {}
-        for r in conn.execute(
-                """SELECT DISTINCT e.claim_id, u.name FROM claim_evidence e
-                   JOIN sessions s ON s.id=e.session_id JOIN users u ON u.id=s.author_id"""):
-            authors_of.setdefault(r["claim_id"], []).append(r["name"])
+            "SELECT * FROM sessions ORDER BY id DESC").fetchall()]
+        tasks = [dict(r) for r in conn.execute(
+            """SELECT t.id AS task_id, t.status, t.title, t.module, t.updated_at,
+                      c.id AS claim_id, c.subject, c.value, c.scope, c.blast_radius,
+                      c.verify_strength, c.kind, c.repo
+               FROM tasks t
+               JOIN task_claims tc ON tc.task_id=t.id
+               JOIN claims c ON c.id=tc.claim_id
+               ORDER BY t.id DESC""").fetchall()]
+        authors = {r["id"]: r["name"] for r in conn.execute("SELECT id,name FROM users")}
 
-    def project_of(repo_key: str | None) -> tuple[str, str]:
-        """(展示名, host)。项目身份＝远端仓地址，缺省也绝不退回本地路径。"""
-        return project_name(repo_key), project_host(repo_key)
-
-    # ── 项目分类（按 remote key 归集，不按本地路径）──
+    # ── 第一层：项目 ──
     projects: dict[str, dict] = {}
-
-    def pj_of(key: str | None) -> dict:
-        k = key or ""
-        name, host = project_of(key)
-        return projects.setdefault(k, {"key": k, "name": name, "host": host,
-                                       "claims": 0, "high": 0, "people": set(),
-                                       "sessions": 0, "local_folders": set()})
-
     for c in claims:
-        pj = pj_of(c.get("repo"))
+        k = c.get("repo") or ""
+        pj = projects.setdefault(k, {"key": k, "name": project_name(k), "host": project_host(k),
+                                     "claims": 0, "active": 0, "tasks": 0, "sessions": 0,
+                                     "people": set()})
         pj["claims"] += 1
         if c["state"] == "active":
-            pj["active"] = pj.get("active", 0) + 1
-        pj["high"] += 1 if (c.get("blast_radius") == "high" and c["state"] == "active") else 0
-        pj["people"].update(authors_of.get(c["id"], []))
+            pj["active"] += 1
+    for t in tasks:
+        k = t.get("repo") or ""
+        if k in projects:
+            projects[k]["tasks"] += 1
     for s in sessions:
-        pj = pj_of(s.get("repo"))
-        pj["sessions"] += 1
-        if s.get("cwd"):
-            pj["local_folders"].add(local_folder(s["cwd"]))
-        if s.get("author"):
-            pj["people"].add(s["author"])
+        k = s.get("repo") or ""
+        if k in projects:
+            projects[k]["sessions"] += 1
+    for s in sessions:
+        k = s.get("repo") or ""
+        if k in projects and s.get("author_id") in authors:
+            projects[k]["people"].add(authors[s["author_id"]])
     for pj in projects.values():
         pj["people"] = sorted(pj["people"])
-        pj["local_folders"] = sorted(f for f in pj["local_folders"] if f)
-        pj.setdefault("active", 0)
+    project_list = sorted(projects.values(), key=lambda p: -p["active"])
 
-    # ── 提交人员 ──
-    people: dict[str, dict] = {}
-    for s in sessions:
-        nm = s.get("author") or "未知"
-        pp = people.setdefault(nm, {"name": nm, "sessions": 0, "claims": 0, "projects": set()})
-        pp["sessions"] += 1
-        pp["claims"] += s.get("claim_count") or 0
-        pp["projects"].add(project_of(s.get("repo"))[0])
-    for pp in people.values():
-        pp["projects"] = sorted(pp["projects"])
+    selected = next((p for p in project_list if p["key"] == repo), None) if repo else None
+    if repo and not selected:
+        selected = None
 
-    # ── 筛选 ──
-    view = claims
-    if repo == "__orphan__":
-        view = [c for c in view if not c.get("repo")]
-    elif repo:
-        view = [c for c in view if (c.get("repo") or "") == repo]
-    if kind:
-        view = [c for c in view if c["kind"] == kind]
-    if state:
-        view = [c for c in view if c["state"] == state]
-    if blast:
-        view = [c for c in view if c.get("blast_radius") == blast]
-    if q:
-        needle = q.lower()
-        view = [c for c in view if needle in f"{c['subject']}{c['predicate']}{c['value']}".lower()]
-    for c in view:
-        c["authors"] = authors_of.get(c["id"], [])
-        c["display_time"] = _local(c.get("updated_at"))
-    for s in sessions:
-        s["display_time"] = _local(s.get("started_at") or s.get("last_chunk_at"))
-        s["project_name"] = project_name(s.get("repo"))
-        s["local_folder"] = local_folder(s.get("cwd"))
-
-    stats = {
-        "claims": len(claims),
-        "active": sum(1 for c in claims if c["state"] == "active"),
-        "filtered": sum(1 for c in claims if c["state"] == "filtered"),
-        "superseded": sum(1 for c in claims if c["state"] == "superseded"),
-        "orphan": sum(1 for c in claims if c["state"] == "orphan"),
-        "sessions": len(sessions),
-        "gated": sum(1 for s in sessions if s["status"] == "gated_out"),
-        "projects": len(projects),
-        "people": len(people),
-    }
-    kinds = {k: sum(1 for c in claims if c["kind"] == k and c["state"] == "active")
-             for k in ("fact", "decision", "open")}
-    with connect() as conn:
-        open_issues = issues_mod.list_open_issues(conn, repo or None)
-
-    return TEMPLATES.TemplateResponse(request, "dashboard.html", {
-        "claims": view,
-        "total_shown": len(view),
-        "sessions": sessions[:12],
-        "stats": stats,
-        "kinds": kinds,
-        "open_issues": open_issues,
-        "projects": sorted(projects.values(), key=lambda p: -p["claims"]),
-        "people": sorted(people.values(), key=lambda p: -p["sessions"]),
+    ctx: dict = {
+        "projects": project_list,
+        "selected": selected,
+        "view": view if view in ("claim", "task") else "claim",
+        "total_claims": len(claims),
+        "total_tasks": len(tasks),
         "blast_publish": ",".join(sorted(BLAST_PUBLISH_ALLOW)),
         "blast_inject": ",".join(sorted(BLAST_INJECT_ALLOW)),
-        "f": {"repo": repo or "", "kind": kind or "", "state": state or "", "blast": blast or "", "q": q or ""},
         "ctx_budget": CTX_MAX_CLAIMS,
-    })
+        "f": {"kind": kind or "", "state": state or "", "status": status or "",
+              "blast": blast or "", "q": q or ""},
+    }
+
+    if selected:
+        k = selected["key"]
+        # ── 第二层/第三层：claim 或 task ──
+        view_claims = [c for c in claims if (c.get("repo") or "") == k]
+        if kind:
+            view_claims = [c for c in view_claims if c["kind"] == kind]
+        if state:
+            view_claims = [c for c in view_claims if c["state"] == state]
+        if blast:
+            view_claims = [c for c in view_claims if c.get("blast_radius") == blast]
+        if q:
+            n = q.lower()
+            view_claims = [c for c in view_claims
+                           if n in f"{c['subject']}{c['predicate']}{c['value']}".lower()]
+        else:
+            if not state:
+                view_claims = [c for c in view_claims if c["state"] == "active"]
+
+        authors_of: dict[int, list[str]] = {}
+        with connect() as conn:
+            for r in conn.execute(
+                    """SELECT DISTINCT e.claim_id, u.name FROM claim_evidence e
+                       JOIN sessions s ON s.id=e.session_id JOIN users u ON u.id=s.author_id"""):
+                authors_of.setdefault(r["claim_id"], []).append(r["name"])
+        for c in view_claims:
+            c["authors"] = authors_of.get(c["id"], [])
+
+        view_tasks = [t for t in tasks if (t.get("repo") or "") == k]
+        if status:
+            view_tasks = [t for t in view_tasks if t["status"] == status]
+
+        ctx.update({
+            "claims": view_claims,
+            "tasks": view_tasks,
+            "counts": {"claims": len(view_claims), "tasks": len(view_tasks)},
+        })
+    return TEMPLATES.TemplateResponse(request, "board.html", ctx)

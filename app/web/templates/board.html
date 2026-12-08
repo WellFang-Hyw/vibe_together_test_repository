@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>共享记忆平台 · 知识看板</title>
+<style>
+  :root{
+    --ink:#0f172a; --ink2:#334155; --muted:#64748b; --line:#e2e8f0;
+    --bg:#f5f6f8; --card:#fff; --accent:#4f46e5;
+    --fact:#2563eb; --fact-bg:#eff6ff;
+    --decision:#7c3aed; --decision-bg:#f5f3ff;
+    --open:#d97706; --open-bg:#fffbeb;
+    --todo:#dc2626; --todo-bg:#fef2f2;
+    --doing:#2563eb; --doing-bg:#eff6ff;
+    --review:#d97706; --review-bg:#fffbeb;
+    --done:#059669; --done-bg:#ecfdf5;
+    --shelved:#64748b; --shelved-bg:#f1f5f9;
+    --high:#dc2626; --low:#94a3b8;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+       font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;
+       -webkit-font-smoothing:antialiased}
+  a{color:inherit;text-decoration:none}
+  .wrap{max-width:1280px;margin:0 auto;padding:0 28px 64px}
+
+  /* ── 顶栏 ── */
+  header{background:var(--card);border-bottom:1px solid var(--line);margin-bottom:26px}
+  .head-in{max-width:1280px;margin:0 auto;padding:26px 28px 20px;display:flex;justify-content:space-between;align-items:flex-end;gap:20px;flex-wrap:wrap}
+  h1{font-size:20px;margin:0 0 4px;letter-spacing:-.2px}
+  .lede{color:var(--muted);font-size:13px;margin:0}
+  .chips{display:flex;gap:8px;flex-wrap:wrap}
+  .chip{font-size:11.5px;padding:4px 10px;border-radius:999px;background:#eef2ff;color:#4338ca;border:1px solid #e0e7ff;white-space:nowrap}
+  .chip.gray{background:#f1f5f9;color:var(--muted);border-color:var(--line)}
+
+  /* ── 层级标签 ── */
+  .layer{display:flex;align-items:center;gap:10px;margin:0 0 12px}
+  .layer .no{width:20px;height:20px;border-radius:50%;background:var(--accent);color:#fff;
+             font-size:11px;font-weight:700;display:grid;place-items:center;flex:none}
+  .layer h2{font-size:14px;margin:0;font-weight:650}
+  .layer .hint{color:var(--muted);font-size:12px}
+
+  /* ── L1 项目 ── */
+  .proj-row{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px;margin-bottom:28px}
+  .proj{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;
+        display:block;transition:.15s;position:relative;overflow:hidden}
+  .proj:hover{border-color:#c7d2fe;box-shadow:0 2px 14px rgba(79,70,229,.08)}
+  .proj.on{border-color:var(--accent);box-shadow:0 0 0 3px rgba(79,70,229,.12)}
+  .proj.on::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--accent)}
+  .proj .nm{font-weight:650;font-size:14px;overflow-wrap:anywhere}
+  .proj .hs{color:var(--muted);font-size:11.5px;font-family:ui-monospace,Consolas,monospace;margin-top:2px}
+  .proj .nums{display:flex;gap:14px;margin-top:10px;font-size:12px;color:var(--muted)}
+  .proj .nums b{color:var(--ink2);font-weight:650}
+  .empty{background:var(--card);border:1px dashed var(--line);border-radius:12px;padding:36px;text-align:center;color:var(--muted);font-size:13px}
+
+  /* ── L2 切换 ── */
+  .seg{display:inline-flex;background:#e9edf3;border-radius:10px;padding:3px;gap:2px;margin-bottom:16px}
+  .seg a{padding:6px 18px;border-radius:8px;font-size:13px;font-weight:600;color:var(--muted)}
+  .seg a.on{background:var(--card);color:var(--ink);box-shadow:0 1px 3px rgba(15,23,42,.1)}
+  .seg a .n{font-weight:500;color:var(--muted);margin-left:4px;font-size:12px}
+
+  /* ── 筛选条 ── */
+  .filters{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:16px}
+  .filters select,.filters input{font:inherit;font-size:12.5px;padding:6px 10px;border:1px solid var(--line);
+       border-radius:8px;background:var(--card);color:var(--ink)}
+  .filters input{min-width:200px;flex:1;max-width:320px}
+  .filters .reset{font-size:12px;color:var(--muted);text-decoration:underline;margin-left:auto}
+  .filtered-total{font-size:12px;color:var(--muted)}
+
+  /* ── L3 网格 ── */
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
+  .kcard{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px 12px;
+         border-top:3px solid var(--line);display:flex;flex-direction:column;gap:8px;min-height:150px}
+  .kcard:hover{box-shadow:0 2px 12px rgba(15,23,42,.06)}
+  .k-top{display:flex;justify-content:space-between;align-items:flex-start;gap:8px}
+  .k-subj{font-weight:650;font-size:13.5px;line-height:1.4;overflow-wrap:anywhere}
+  .k-pred{color:var(--muted);font-size:11.5px;margin-top:1px}
+  .k-val{color:var(--ink2);font-size:12.5px;line-height:1.55;display:-webkit-box;-webkit-line-clamp:4;
+         -webkit-box-orient:vertical;overflow:hidden}
+  .k-foot{display:flex;gap:6px;flex-wrap:wrap;margin-top:auto;padding-top:8px;border-top:1px dashed #eef1f5}
+  .badge{font-size:10.5px;font-weight:650;padding:1px 7px;border-radius:5px;white-space:nowrap}
+  .b-fact{background:var(--fact-bg);color:var(--fact)}
+  .b-decision{background:var(--decision-bg);color:var(--decision)}
+  .b-open{background:var(--open-bg);color:var(--open)}
+  .s-todo{background:var(--todo-bg);color:var(--todo)}
+  .s-doing{background:var(--doing-bg);color:var(--doing)}
+  .s-review{background:var(--review-bg);color:var(--review)}
+  .s-done{background:var(--done-bg);color:var(--done)}
+  .s-shelved{background:var(--shelved-bg);color:var(--shelved)}
+  .bf{font-size:10.5px;padding:1px 7px;border-radius:5px;background:#f1f5f9;color:var(--muted)}
+  .bf.high{background:#fef2f2;color:var(--high)}
+  .bf.strong{background:#ecfdf5;color:#059669}
+  .bf.stale{background:#fff7ed;color:#c2410c}
+
+  /* 顶部色条按类型/状态着色 */
+  .c-fact{border-top-color:var(--fact)}
+  .c-decision{border-top-color:var(--decision)}
+  .c-open{border-top-color:var(--open)}
+  .c-todo{border-top-color:var(--todo)}
+  .c-doing{border-top-color:var(--doing)}
+  .c-review{border-top-color:var(--review)}
+  .c-done{border-top-color:var(--done)}
+  .c-shelved{border-top-color:var(--shelved)}
+
+  .k-actions{margin-left:auto}
+  .k-actions a{font-size:11.5px;color:var(--accent);border-bottom:1px dotted currentColor}
+  .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:11.5px;color:var(--muted);margin:0 0 14px}
+  .legend i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px;vertical-align:middle}
+  footer{color:var(--muted);font-size:12px;text-align:center;padding-top:24px}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="head-in">
+    <div>
+      <h1>共享记忆平台</h1>
+      <p class="lede">项目 → 知识类型 → 明细 · 共 {{ total_claims }} 条 claim / {{ total_tasks }} 个 task</p>
+    </div>
+    <div class="chips">
+      <span class="chip">入库 blast · {{ blast_publish }}</span>
+      <span class="chip">注入 blast · {{ blast_inject }}</span>
+      <span class="chip gray">注入预算 {{ ctx_budget }} 条</span>
+      <a class="chip gray" href="/console">会话控制台 →</a>
+    </div>
+  </div>
+</header>
+
+<div class="wrap">
+
+  <!-- 第一层 -->
+  <div class="layer"><span class="no">1</span><h2>选择项目</h2>
+    <span class="hint">按远端仓归集，点选后看该项目的知识</span></div>
+
+  {% if projects %}
+  <div class="proj-row">
+    {% for p in projects %}
+    <a class="proj {{ 'on' if selected and selected.key == p.key else '' }}"
+       href="/?repo={{ p.key }}&view={{ view }}">
+      <div class="nm">{{ p.name }}</div>
+      <div class="hs">{{ p.host }}</div>
+      <div class="nums">
+        <span>active <b>{{ p.active }}</b></span>
+        <span>全部 <b>{{ p.claims }}</b></span>
+        <span>task <b>{{ p.tasks }}</b></span>
+        <span>会话 <b>{{ p.sessions }}</b></span>
+      </div>
+    </a>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="empty">还没有任何项目。先到 <a href="/console" style="color:var(--accent)">会话控制台</a> 设置 git 路径并总结一次。</div>
+  {% endif %}
+
+  {% if selected %}
+  <!-- 第二层 -->
+  <div class="layer"><span class="no">2</span><h2>选择视图</h2>
+    <span class="hint">{{ selected.name }}</span></div>
+
+  <div class="seg">
+    <a class="{{ 'on' if view == 'claim' else '' }}"
+       href="/?repo={{ selected.key }}&view=claim">Claim<span class="n">{{ counts.claims }}</span></a>
+    <a class="{{ 'on' if view == 'task' else '' }}"
+       href="/?repo={{ selected.key }}&view=task">Task<span class="n">{{ counts.tasks }}</span></a>
+  </div>
+
+  <!-- 第三层 -->
+  <div class="layer"><span class="no">3</span><h2>{{ '知识明细' if view == 'claim' else '任务与缺陷' }}</h2>
+    <span class="hint">{{ counts.claims if view == 'claim' else counts.tasks }} 项</span></div>
+
+  <form class="filters" method="get" action="/">
+    <input type="hidden" name="repo" value="{{ selected.key }}">
+    <input type="hidden" name="view" value="{{ view }}">
+    {% if view == 'claim' %}
+    <select name="kind" onchange="this.form.submit()">
+      <option value="">全部类型</option>
+      {% for k, label in [('fact','事实'),('decision','决策'),('open','分歧')] %}
+      <option value="{{ k }}" {{ 'selected' if f.kind == k else '' }}>{{ label }}</option>
+      {% endfor %}
+    </select>
+    <select name="state" onchange="this.form.submit()">
+      <option value="">全部状态</option>
+      {% for st, label in [('active','active（默认）'),('stale','stale'),('filtered','filtered'),('superseded','superseded'),('archived','archived')] %}
+      <option value="{{ st }}" {{ 'selected' if f.state == st else ('selected' if (not f.state and st == 'active') else '') }}>{{ label }}</option>
+      {% endfor %}
+    </select>
+    <select name="blast" onchange="this.form.submit()">
+      <option value="">全部影响面</option>
+      <option value="high" {{ 'selected' if f.blast == 'high' else '' }}>高</option>
+      <option value="low" {{ 'selected' if f.blast == 'low' else '' }}>低</option>
+    </select>
+    {% else %}
+    <select name="status" onchange="this.form.submit()">
+      <option value="">全部状态</option>
+      {% for st in ['todo','doing','review','done','shelved'] %}
+      <option value="{{ st }}" {{ 'selected' if f.status == st else '' }}>{{ st }}</option>
+      {% endfor %}
+    </select>
+    {% endif %}
+    <input type="search" name="q" value="{{ f.q }}" placeholder="搜索主体 / 关系 / 结论">
+    <a class="reset" href="/?repo={{ selected.key }}&view={{ view }}">清空</a>
+  </form>
+
+  <div class="legend">
+    {% if view == 'claim' %}
+    <span><i style="background:var(--fact)"></i>事实 fact</span>
+    <span><i style="background:var(--decision)"></i>决策 decision</span>
+    <span><i style="background:var(--open)"></i>分歧 open</span>
+    <span><i style="background:var(--high)"></i>高影响面（红标）</span>
+    {% else %}
+    <span><i style="background:var(--todo)"></i>待办</span>
+    <span><i style="background:var(--doing)"></i>在做</span>
+    <span><i style="background:var(--review)"></i>待验</span>
+    <span><i style="background:var(--done)"></i>完成</span>
+    <span><i style="background:var(--shelved)"></i>搁置</span>
+    {% endif %}
+  </div>
+
+  {% if view == 'claim' %}
+  <div class="grid">
+    {% for c in claims %}
+    <div class="kcard c-{{ c.kind }}">
+      <div class="k-top">
+        <div style="min-width:0">
+          <div class="k-subj">{{ c.subject }}</div>
+          <div class="k-pred">{{ c.predicate }} · scope: {{ c.scope }}</div>
+        </div>
+        <span class="badge b-{{ c.kind }}">{{ c.kind }}</span>
+      </div>
+      <div class="k-val">{{ c.value }}</div>
+      <div class="k-foot">
+        <span class="bf {{ 'high' if c.blast_radius == 'high' else '' }}">{{ '高影响' if c.blast_radius == 'high' else '低影响' }}</span>
+        <span class="bf {{ 'strong' if c.verify_strength == '强' else '' }}">验证 {{ c.verify_strength }}</span>
+        <span class="bf">{{ 'commit' if c.bind_type == 'commit' else '主干默认' }}</span>
+        <span class="bf {{ 'stale' if c.state != 'active' else '' }}">{{ c.state }}</span>
+        {% if c.authors %}<span class="bf">{{ c.authors|join('、') }}</span>{% endif %}
+      </div>
+    </div>
+    {% else %}
+    <div class="empty" style="grid-column:1/-1">没有符合条件的 claim</div>
+    {% endfor %}
+  </div>
+
+  {% else %}
+  <div class="grid">
+    {% for t in tasks %}
+    <div class="kcard c-{{ t.status }}">
+      <div class="k-top">
+        <div style="min-width:0">
+          <div class="k-subj">{{ t.subject }}</div>
+          <div class="k-pred">{{ t.module }} · task #{{ t.task_id }}</div>
+        </div>
+        <span class="badge s-{{ t.status }}">{{ t.status }}</span>
+      </div>
+      <div class="k-val">{{ t.value }}</div>
+      <div class="k-foot">
+        <span class="bf {{ 'high' if t.blast_radius == 'high' else '' }}">{{ '高影响' if t.blast_radius == 'high' else '低影响' }}</span>
+        <span class="bf">#{{ t.task_id }}</span>
+        <span class="k-actions">
+          {% if t.status != 'done' %}
+          <a href="#" onclick="event.preventDefault();fetch('/api/issues/{{ t.task_id }}/resolve',{method:'POST'}).then(()=>location.reload())">标记完成</a>
+          {% endif %}
+        </span>
+      </div>
+    </div>
+    {% else %}
+    <div class="empty" style="grid-column:1/-1">还没有 task。缺陷会在这里生成。</div>
+    {% endfor %}
+  </div>
+  {% endif %}
+  {% endif %}
+
+  <footer>memory-hub · 数据来自本地 SQLite</footer>
+</div>
+</body>
+</html>
