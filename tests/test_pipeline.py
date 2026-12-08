@@ -184,3 +184,15 @@ def test_blast_filter_keeps_data_but_marks_filtered(tmp_path, monkeypatch):
     assert rows["A"]["state"] == "active"
     assert rows["B"]["state"] == "filtered"
     assert rows["B"]["blast_radius"] == "low"
+
+
+def test_normalize_remote_variants():
+    from app.project import normalize_remote, project_name
+    assert normalize_remote("git@github.com:Owner/Repo.git") == "github.com/owner/repo"
+    assert normalize_remote("https://github.com/Owner/Repo.git") == "github.com/owner/repo"
+    assert normalize_remote("https://gitcode.com/Jihhn_/RCABot") == "gitcode.com/jihhn_/rcabot"
+    assert normalize_remote("ssh://git@gitlab.corp:2222/team/app.git") == "gitlab.corp/team/app"
+    # 本地路径永远不能当项目身份
+    assert normalize_remote(r"D:\Resources\dsh_huawei_workspace") is None
+    assert normalize_remote("") is None
+    assert project_name("github.com/owner/repo") == "owner/repo"

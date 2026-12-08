@@ -14,7 +14,8 @@ const rec = (type, data) => ({ type, seq: seq++, time: Date.now() + seq, data })
 function header(id) {
   return {
     type: 'session', version: 4, id: `session-${id}`,
-    createdAt: Date.now(), cwd: REPO, isSeeded: false, delegationDepth: 0, agentPreset: 'standard',
+    createdAt: Date.now(), cwd: REPO, remote: REPO_URL, isSeeded: false,
+    delegationDepth: 0, agentPreset: 'standard',
   };
 }
 

@@ -29,6 +29,10 @@ def _migrate(conn) -> None:
         conn.execute("ALTER TABLE claims ADD COLUMN repo TEXT")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_claim_repo ON claims (repo)")
 
+    scols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)")}
+    if "remote" not in scols:
+        conn.execute("ALTER TABLE sessions ADD COLUMN remote TEXT")
+
 
 @contextmanager
 def connect(db_path: Path | None = None):

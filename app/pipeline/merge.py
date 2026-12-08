@@ -92,13 +92,24 @@ def _stub_decide(pairs, active_rows) -> list[dict]:
     return out
 
 
-def decide(conn, candidates: list[dict], provider: str | None = None) -> list[dict]:
-    """返回与 candidates 等长的决策列表：[{"op":"merge","target_id":N} | {"op":"new"}]"""
+def decide(conn, candidates: list[dict], provider: str | None = None,
+           repo: str | None = None) -> list[dict]:
+    """返回与 candidates 等长的决策列表：[{"op":"merge","target_id":N} | {"op":"new"}]
+
+    repo 非空时只在**同一个项目**内找合并目标——跨项目合并会把不同仓的知识搅在一起。
+    """
     provider = provider or LLM_PROVIDER
     if not candidates:
         return []
 
-    active = conn.execute("SELECT id, subject, predicate, value FROM claims WHERE state='active'").fetchall()
+    if repo:
+        active = conn.execute(
+            "SELECT id, subject, predicate, value FROM claims WHERE state='active' AND repo=?", (repo,)
+        ).fetchall()
+    else:
+        active = conn.execute(
+            "SELECT id, subject, predicate, value FROM claims WHERE state='active'"
+        ).fetchall()
     pairs = []
     for c in candidates:
         scored = [(r, similar.score(c, r)) for r in active]

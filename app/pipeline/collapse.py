@@ -136,19 +136,25 @@ def group_by_llm(rows, batch: int = 25):
 def run(conn, provider: str | None = None, apply: bool = False) -> list[dict]:
     provider = provider or LLM_PROVIDER
     rows = conn.execute(
-        "SELECT id,kind,subject,predicate,value,scope,current_rev FROM claims WHERE state='active' ORDER BY id"
+        "SELECT id,repo,kind,subject,predicate,value,scope,current_rev FROM claims "
+        "WHERE state='active' ORDER BY id"
     ).fetchall()
 
+    # 只在同一个项目内收敛：跨项目的相似主题是不同知识
+    by_repo: dict[str, list] = {}
+    for r in rows:
+        by_repo.setdefault(r["repo"] or "", []).append(r)
+
     pairs: list[tuple[list[int], dict | None]] = []
-    if provider == "stub":
-        # 离线：退回相似度聚类（仅用于测试）
-        for cl in cluster(rows):
-            if len(cl) < 2:
-                continue
-            d = _stub(cl)
-            pairs.append(([r["id"] for r in cl], d.get("merged")))
-    else:
-        pairs = group_by_llm(rows)
+    for _key, group in by_repo.items():
+        if provider == "stub":
+            for cl in cluster(group):
+                if len(cl) < 2:
+                    continue
+                d = _stub(cl)
+                pairs.append(([r["id"] for r in cl], d.get("merged")))
+        else:
+            pairs.extend(group_by_llm(group))
 
     by_id = {r["id"]: r for r in rows}
     out = []

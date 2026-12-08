@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { execFileSync } from 'node:child_process';
 
 const MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
 
@@ -13,6 +14,19 @@ const argv = process.argv.slice(2);
 const arg = (k, d) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : d; };
 const URL_BASE = arg('url', 'http://127.0.0.1:8000').replace(/\/$/, '');
 const AUTHOR = arg('author', 'anonymous');
+const REMOTE_OVERRIDE = arg('remote');
+
+// 项目身份来自远端仓，不是本地路径。取 origin，失败返回 null（服务端会记为未归属）。
+function gitRemote(cwd) {
+  if (!cwd) return null;
+  try {
+    const out = execFileSync('git', ['-C', cwd, 'remote', 'get-url', 'origin'],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    return out.trim() || null;
+  } catch {
+    return null;
+  }
+}
 
 function readRecords(file) {
   const buf = fs.readFileSync(file);
@@ -88,7 +102,7 @@ async function post(file, dumpPath) {
     agent_app: 'dsh',
     capture_mode: 'plugin',
     cwd: header?.cwd,
-    repo: header?.cwd,
+    remote: REMOTE_OVERRIDE || header?.remote || gitRemote(header?.cwd),
     trigger: 'manual',
     events,
   };

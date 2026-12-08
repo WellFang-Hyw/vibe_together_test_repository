@@ -18,6 +18,7 @@ from .pipeline import merge as merge_mod
 from .pipeline import publish as publish_mod
 from .pipeline.extract import extract_claims
 from .pipeline.redact import redact_obj
+from .project import local_folder, normalize_remote, project_host, project_name
 
 app = FastAPI(title="memory-hub", version="0.1.0")
 TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "web" / "templates"))
@@ -66,12 +67,17 @@ def ingest(payload: dict) -> dict:
     if not events:
         raise HTTPException(400, "events 为空")
 
+    # 项目身份取自**远端仓地址**，不是本地路径（每人 clone 位置不同）
+    remote_raw = payload.get("remote") or payload.get("repo_url") or payload.get("repo")
+    project_key = normalize_remote(remote_raw)
+
     session_meta = {
         "author": payload.get("author") or "anonymous",
         "agent_app": payload.get("agent_app") or "dsh",
         "capture_mode": payload.get("capture_mode") or "plugin",
         "cwd": payload.get("cwd"),
-        "repo": payload.get("repo"),
+        "remote": remote_raw,
+        "repo": project_key,
         "trigger": payload.get("trigger") or "manual",
     }
 
@@ -84,21 +90,21 @@ def ingest(payload: dict) -> dict:
     # 2) 锚点：纯程序
     anchors = anchor_mod.extract(cleaned)
 
-    # 3) 门禁
+    # 3) 门禁：用本地 cwd 做路径归属判断（project key 不是路径）
     commits = payload.get("commits") or []
     keep, gate_reason = gate_mod.should_distill(
-        anchors, [r for r in [session_meta["repo"], session_meta["cwd"]] if r], len(commits)
+        anchors, [session_meta["cwd"]] if session_meta["cwd"] else [], len(commits)
     )
 
     with connect() as conn:
         author_id = _author_id(conn, session_meta["author"])
         sid = conn.execute(
             """INSERT INTO sessions
-               (author_id,agent_app,capture_mode,cwd,repo,binding_src,lifecycle,status,trigger,last_chunk_at)
-               VALUES (?,?,?,?,?,?,?,?,?,datetime('now'))""",
+               (author_id,agent_app,capture_mode,cwd,repo,remote,binding_src,lifecycle,status,trigger,last_chunk_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,datetime('now'))""",
             (author_id, session_meta["agent_app"], session_meta["capture_mode"],
-             session_meta["cwd"], session_meta["repo"],
-             "auto_cwd" if session_meta["cwd"] else "unknown",
+             session_meta["cwd"], session_meta["repo"], session_meta["remote"],
+             "git_remote" if project_key else "unknown",
              "closed", "received" if keep else "gated_out", session_meta["trigger"]),
         ).lastrowid
 
@@ -123,10 +129,10 @@ def ingest(payload: dict) -> dict:
 
         # 4) 蒸馏 + 归并 + 发布
         claims, errors = extract_claims(cleaned)
-        decisions = merge_mod.decide(conn, claims) if claims else []
+        decisions = merge_mod.decide(conn, claims, repo=session_meta.get("repo")) if claims else []
         results = (publish_mod.publish_claims(sid, author_id, claims, anchors,
                                               conn=conn, decisions=decisions,
-                                              repo=session_meta.get("repo") or session_meta.get("cwd"))
+                                              repo=session_meta.get("repo"))
                    if claims else [])
         # 三态要分清：模型没抽到 / 调用失败 / 正常入库
         status = "published" if claims else ("received" if errors else "discarded")
@@ -260,32 +266,38 @@ def index(request: Request, repo: str | None = None, kind: str | None = None,
                    JOIN sessions s ON s.id=e.session_id JOIN users u ON u.id=s.author_id"""):
             authors_of.setdefault(r["claim_id"], []).append(r["name"])
 
-    def short_repo(p: str | None) -> str:
-        if not p:
-            return "未归属项目"
-        p = p.rstrip("\\/").replace("/", "\\")
-        return p.split("\\")[-1] or p
+    def project_of(repo_key: str | None) -> tuple[str, str]:
+        """(展示名, host)。项目身份＝远端仓地址，缺省也绝不退回本地路径。"""
+        return project_name(repo_key), project_host(repo_key)
 
-    # ── 项目分类 ──
+    # ── 项目分类（按 remote key 归集，不按本地路径）──
     projects: dict[str, dict] = {}
+
+    def pj_of(key: str | None) -> dict:
+        k = key or ""
+        name, host = project_of(key)
+        return projects.setdefault(k, {"key": k, "name": name, "host": host,
+                                       "claims": 0, "high": 0, "people": set(),
+                                       "sessions": 0, "local_folders": set()})
+
     for c in claims:
-        name = short_repo(c.get("repo"))
-        pj = projects.setdefault(name, {"name": name, "path": c.get("repo"), "claims": 0,
-                                        "high": 0, "people": set(), "kinds": {}})
+        pj = pj_of(c.get("repo"))
         pj["claims"] += 1
-        pj["high"] += 1 if c.get("blast_radius") == "high" else 0
-        pj["kinds"][c["kind"]] = pj["kinds"].get(c["kind"], 0) + 1
+        if c["state"] == "active":
+            pj["active"] = pj.get("active", 0) + 1
+        pj["high"] += 1 if (c.get("blast_radius") == "high" and c["state"] == "active") else 0
         pj["people"].update(authors_of.get(c["id"], []))
     for s in sessions:
-        name = short_repo(s.get("repo") or s.get("cwd"))
-        pj = projects.setdefault(name, {"name": name, "path": s.get("repo") or s.get("cwd"),
-                                        "claims": 0, "high": 0, "people": set(), "kinds": {}})
-        pj["sessions"] = pj.get("sessions", 0) + 1
+        pj = pj_of(s.get("repo"))
+        pj["sessions"] += 1
+        if s.get("cwd"):
+            pj["local_folders"].add(local_folder(s["cwd"]))
         if s.get("author"):
             pj["people"].add(s["author"])
     for pj in projects.values():
         pj["people"] = sorted(pj["people"])
-        pj.setdefault("sessions", 0)
+        pj["local_folders"] = sorted(f for f in pj["local_folders"] if f)
+        pj.setdefault("active", 0)
 
     # ── 提交人员 ──
     people: dict[str, dict] = {}
@@ -294,14 +306,14 @@ def index(request: Request, repo: str | None = None, kind: str | None = None,
         pp = people.setdefault(nm, {"name": nm, "sessions": 0, "claims": 0, "projects": set()})
         pp["sessions"] += 1
         pp["claims"] += s.get("claim_count") or 0
-        pp["projects"].add(short_repo(s.get("repo") or s.get("cwd")))
+        pp["projects"].add(project_of(s.get("repo"))[0])
     for pp in people.values():
         pp["projects"] = sorted(pp["projects"])
 
     # ── 筛选 ──
     view = claims
     if repo:
-        view = [c for c in view if short_repo(c.get("repo")) == repo]
+        view = [c for c in view if (c.get("repo") or "") == repo]
     if kind:
         view = [c for c in view if c["kind"] == kind]
     if state:
@@ -316,6 +328,8 @@ def index(request: Request, repo: str | None = None, kind: str | None = None,
         c["display_time"] = _local(c.get("updated_at"))
     for s in sessions:
         s["display_time"] = _local(s.get("started_at") or s.get("last_chunk_at"))
+        s["project_name"] = project_name(s.get("repo"))
+        s["local_folder"] = local_folder(s.get("cwd"))
 
     stats = {
         "claims": len(claims),
@@ -327,7 +341,8 @@ def index(request: Request, repo: str | None = None, kind: str | None = None,
         "projects": len(projects),
         "people": len(people),
     }
-    kinds = {k: sum(1 for c in claims if c["kind"] == k) for k in ("fact", "decision", "open")}
+    kinds = {k: sum(1 for c in claims if c["kind"] == k and c["state"] == "active")
+             for k in ("fact", "decision", "open")}
 
     return TEMPLATES.TemplateResponse(request, "dashboard.html", {
         "claims": view,

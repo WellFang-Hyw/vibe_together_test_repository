@@ -49,7 +49,7 @@
   .proj{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px;transition:.15s;display:block}
   .proj:hover{border-color:#c7d2fe;box-shadow:0 2px 14px rgba(79,70,229,.07)}
   .proj .top{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
-  .proj .name{font-weight:650;font-size:14px;word-break:break-all}
+  .proj .name{font-weight:650;font-size:13.5px;line-height:1.35;overflow-wrap:anywhere;word-break:normal}
   .proj .path{color:var(--muted);font-size:11px;font-family:ui-monospace,Consolas,monospace;margin-top:3px;word-break:break-all;opacity:.8}
   .proj .big{font-size:24px;font-weight:650;letter-spacing:-.5px}
   .proj .big span{font-size:11px;color:var(--muted);font-weight:400;margin-left:3px}
@@ -146,19 +146,20 @@
     <div class="sec-head"><h2>项目分类</h2><span class="hint">按仓库路径归集，点进卡片筛选该项目的 claim</span></div>
     <div class="proj-grid">
       {% for p in projects %}
-      <a class="proj" href="/?repo={{ p.name }}">
+      <a class="proj" href="/?repo={{ p.key }}">
         <div class="top">
           <div style="min-width:0">
             <div class="name">{{ p.name }}</div>
-            <div class="path">{{ p.path or '—' }}</div>
+            <div class="path">{{ p.host or '未识别远端' }}{% if p.local_folders %} · 本地 {{ p.local_folders|join(' / ') }}{% endif %}</div>
           </div>
-          <div class="big">{{ p.claims }}<span>claim</span></div>
+          <div class="big">{{ p.active }}<span>active</span></div>
         </div>
         <div class="avs">
           {% for person in p.people[:6] %}<div class="av" title="{{ person }}">{{ person[:1]|upper }}</div>{% endfor %}
           {% if p.people|length > 6 %}<div class="av">+{{ p.people|length - 6 }}</div>{% endif %}
         </div>
         <div class="meta">
+          <span>共 <b>{{ p.claims }}</b> 条</span>
           <span>会话 <b>{{ p.sessions }}</b></span>
           <span>高影响面 <b>{{ p.high }}</b></span>
           <span>贡献者 <b>{{ p.people|length }}</b></span>
@@ -216,7 +217,7 @@
       <select name="repo" onchange="this.form.submit()">
         <option value="">全部项目</option>
         {% for p in projects %}
-        <option value="{{ p.name }}" {% if f.repo == p.name %}selected{% endif %}>{{ p.name }}</option>
+        <option value="{{ p.key }}" {% if f.repo == p.key %}selected{% endif %}>{{ p.name }}</option>
         {% endfor %}
       </select>
       <select name="kind" onchange="this.form.submit()">
@@ -281,8 +282,8 @@
         {% for s in sessions %}
           <tr>
             <td class="mono" style="color:var(--muted)">{{ s.id }}</td>
-            <td><div style="font-size:13px">{{ (s.repo or s.cwd or '—').replace('\\','/').split('/')[-1] }}</div>
-                <div class="mono" style="color:var(--muted);font-size:11px">{{ s.trigger or '' }} · {{ s.capture_mode or '' }}</div></td>
+            <td><div style="font-size:13px">{{ s.project_name }}</div>
+                <div class="mono" style="color:var(--muted);font-size:11px">{{ s.local_folder or '' }} {{ s.trigger or '' }} · {{ s.capture_mode or '' }}</div></td>
             <td>{{ s.author or '—' }}</td>
             <td><span class="tag {{ 'st-active' if s.status == 'published' else ('st-filtered' if s.status in ('gated_out','discarded') else 'st-superseded') }}">{{ s.status }}</span></td>
             <td>{{ s.claim_count }}</td>

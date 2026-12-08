@@ -15,7 +15,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   agent_app      TEXT NOT NULL,
   capture_mode   TEXT NOT NULL DEFAULT 'plugin',
   cwd            TEXT,
-  repo           TEXT,
+  repo           TEXT,                       -- 归一化后的项目 key：host/owner/repo
+  remote         TEXT,                       -- 原始 remote 地址，留作溯源
   binding_src    TEXT,
   started_at     TEXT,
   last_chunk_at  TEXT,
