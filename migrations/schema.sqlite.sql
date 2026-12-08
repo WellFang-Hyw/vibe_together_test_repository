@@ -15,8 +15,9 @@ CREATE TABLE IF NOT EXISTS sessions (
   agent_app      TEXT NOT NULL,
   capture_mode   TEXT NOT NULL DEFAULT 'plugin',
   cwd            TEXT,
-  repo           TEXT,                       -- 归一化后的项目 key：host/owner/repo
-  remote         TEXT,                       -- 原始 remote 地址，留作溯源
+  repo           TEXT,
+  remote         TEXT,
+  git_path       TEXT,
   binding_src    TEXT,
   started_at     TEXT,
   last_chunk_at  TEXT,
@@ -52,7 +53,7 @@ CREATE TABLE IF NOT EXISTS session_commits (
 CREATE TABLE IF NOT EXISTS session_anchors (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   session_id    INTEGER NOT NULL REFERENCES sessions(id),
-  files_read    TEXT,   -- JSON array
+  files_read    TEXT,
   files_written TEXT,
   commands      TEXT,
   test_setups   TEXT,
@@ -74,17 +75,17 @@ CREATE TABLE IF NOT EXISTS heartbeats (
 
 CREATE TABLE IF NOT EXISTS claims (
   id              INTEGER PRIMARY KEY AUTOINCREMENT,
-  repo            TEXT,                          -- 项目/仓库归属，看板按它分类
+  repo            TEXT,
   subject         TEXT NOT NULL,
   predicate       TEXT NOT NULL,
   value           TEXT NOT NULL,
-  kind            TEXT NOT NULL,                 -- fact|decision|open
+  kind            TEXT NOT NULL,
   scope           TEXT NOT NULL DEFAULT '没想过',
   confidence      TEXT NOT NULL DEFAULT '单次推断',
   verify_strength TEXT NOT NULL DEFAULT '未验证',
-  blast_radius    TEXT NOT NULL DEFAULT '低',
-  code_ref        TEXT,                          -- JSON
-  api_ref         TEXT,                          -- JSON
+  blast_radius    TEXT NOT NULL DEFAULT 'low',
+  code_ref        TEXT,
+  api_ref         TEXT,
   state           TEXT NOT NULL DEFAULT 'active',
   superseded_by   INTEGER REFERENCES claims(id),
   dispute_deadline TEXT,
@@ -102,6 +103,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_claim_active
 
 CREATE INDEX IF NOT EXISTS idx_claim_state ON claims (state, kind);
 CREATE INDEX IF NOT EXISTS idx_claim_subject ON claims (subject);
+CREATE INDEX IF NOT EXISTS idx_claim_repo ON claims (repo);
 
 CREATE TABLE IF NOT EXISTS claim_evidence (
   id              INTEGER PRIMARY KEY AUTOINCREMENT,

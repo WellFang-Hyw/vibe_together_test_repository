@@ -32,6 +32,8 @@ def _migrate(conn) -> None:
     scols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)")}
     if "remote" not in scols:
         conn.execute("ALTER TABLE sessions ADD COLUMN remote TEXT")
+    if "git_path" not in scols:
+        conn.execute("ALTER TABLE sessions ADD COLUMN git_path TEXT")
 
 
 @contextmanager

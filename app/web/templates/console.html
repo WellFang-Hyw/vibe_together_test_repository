@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>会话控制台 · 共享记忆平台</title>
+<style>
+  :root{--ink:#111827;--ink2:#374151;--muted:#6b7280;--line:#e5e7eb;--bg:#f6f7f9;--card:#fff;
+        --accent:#4f46e5;--soft:#eef2ff;--ok:#059669;--okbg:#ecfdf5;--warn:#b45309;--warnbg:#fffbeb;--bad:#dc2626;--badbg:#fef2f2}
+  *{box-sizing:border-box}
+  body{margin:0;padding:0 0 60px;background:var(--bg);color:var(--ink);
+       font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}
+  .wrap{max-width:900px;margin:0 auto;padding:0 24px}
+  header{background:var(--card);border-bottom:1px solid var(--line);padding:28px 0 22px;margin-bottom:24px}
+  h1{font-size:19px;margin:0 0 6px}
+  .lede{color:var(--muted);font-size:13px;margin:0}
+  .toplink{float:right;font-size:13px;color:var(--accent)}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin-bottom:14px}
+  .head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}
+  .title{font-weight:650}
+  .sub{color:var(--muted);font-size:12px;font-family:ui-monospace,Consolas,monospace;word-break:break-all}
+  .tag{display:inline-block;padding:1px 8px;border-radius:6px;font-size:11px;font-weight:600}
+  .t-active{background:var(--okbg);color:var(--ok)}
+  .t-idle{background:#f3f4f6;color:var(--muted)}
+  .t-preview{background:var(--warnbg);color:var(--warn)}
+  .t-published{background:var(--okbg);color:var(--ok)}
+  .row{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;align-items:center}
+  input[type=text]{flex:1;min-width:260px;font:inherit;font-size:13px;padding:7px 10px;
+                   border:1px solid var(--line);border-radius:8px}
+  button{font:inherit;font-size:13px;font-weight:600;padding:7px 16px;border-radius:8px;
+         border:1px solid var(--line);background:#fff;color:var(--ink);cursor:pointer}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  button.ghost{background:var(--soft);border-color:#e0e7ff;color:var(--accent)}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  .msg{margin-top:10px;font-size:12.5px;border-radius:8px;padding:8px 10px;display:none}
+  .msg.ok{display:block;background:var(--okbg);color:var(--ok)}
+  .msg.warn{display:block;background:var(--warnbg);color:var(--warn)}
+  .msg.bad{display:block;background:var(--badbg);color:var(--bad)}
+  .hint{color:var(--muted);font-size:12px;margin-top:6px}
+  .empty{color:var(--muted);text-align:center;padding:30px;font-size:13px}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <a class="toplink" href="/">看板 →</a>
+    <h1>会话控制台</h1>
+    <p class="lede">默认不激活。先设置会话所属的 git 路径，才允许总结与上传。</p>
+  </div>
+</header>
+
+<div class="wrap">
+  {% for s in sessions %}
+  <div class="card" id="s{{ s.id }}">
+    <div class="head">
+      <div>
+        <div class="title">#{{ s.id }} · {{ s.project_name }}</div>
+        <div class="sub">{{ s.cwd or '（无 cwd）' }}</div>
+      </div>
+      <div>
+        <span class="tag {% if s.git_path %}t-active{% else %}t-idle{% endif %}">
+          {{ '已激活' if s.git_path else '未激活' }}
+        </span>
+        <span class="tag t-{{ s.status }}">{{ s.status }}</span>
+      </div>
+    </div>
+
+    <div class="row">
+      <input type="text" id="p{{ s.id }}" placeholder="git 路径，例如 D:\Resources\youRepo"
+             value="{{ s.git_path or '' }}">
+      <button class="ghost" onclick="setPath({{ s.id }})">设置路径</button>
+    </div>
+    <div class="hint">服务端会读取该路径的 <code>origin</code> 作为项目身份；设置后才允许总结。</div>
+
+    <div class="row">
+      <input type="text" id="f{{ s.id }}" placeholder="session 文件路径，例如 %USERPROFILE%\.dsh\...\session.v4.jsonl.zstd">
+      <button id="sum{{ s.id }}" class="primary" onclick="summarize({{ s.id }})"
+              {% if not s.git_path %}disabled{% endif %}>总结</button>
+      <button id="up{{ s.id }}" onclick="upload({{ s.id }})"
+              {% if not (s.git_path and s.preview_count) %}disabled{% endif %}>上传到项目</button>
+      <span class="hint" id="cnt{{ s.id }}">待上传 {{ s.preview_count }} 条</span>
+    </div>
+    <div class="msg" id="m{{ s.id }}"></div>
+  </div>
+  {% else %}
+  <div class="card empty">还没有会话记录。</div>
+  {% endfor %}
+</div>
+
+<script>
+const setMsg = (id, cls, text) => {
+  const el = document.getElementById('m' + id);
+  el.className = 'msg ' + cls;
+  el.textContent = text;
+};
+const refreshHint = (id, n) => {
+  document.getElementById('cnt' + id).textContent = '待上传 ' + n + ' 条';
+  document.getElementById('up' + id).disabled = !n;
+  document.getElementById('sum' + id).disabled = false;
+};
+
+async function setPath(id) {
+  const path = document.getElementById('p' + id).value.trim();
+  setMsg(id, 'warn', '正在解析 git remote…');
+  try {
+    const r = await fetch(`/api/sessions/${id}/gitpath`, {
+      method: 'POST', headers: {'content-type': 'application/json'},
+      body: JSON.stringify({path})
+    });
+    const d = await r.json();
+    if (!r.ok) { setMsg(id, 'bad', d.detail || '设置失败'); return; }
+    if (!d.active) { setMsg(id, 'warn', '已清除 git 路径，插件回到未激活状态'); return; }
+    let txt = `已绑定项目 ${d.project_name}`;
+    if (d.matches_cwd === false) txt += `　⚠ 与会话所在目录的仓库（${d.cwd_project}）不一致，上传会被拒绝`;
+    if (d.matches_cwd === true) txt += '　与会话目录一致 ✓';
+    setMsg(id, d.matches_cwd === false ? 'bad' : 'ok', txt);
+    document.getElementById('sum' + id).disabled = false;
+  } catch (e) { setMsg(id, 'bad', '请求失败：' + e); }
+}
+
+const previewSession = {};
+
+async function summarize(id) {
+  const file = document.getElementById('f' + id).value.trim();
+  if (!file) { setMsg(id, 'bad', '请先填 session 文件路径'); return; }
+  setMsg(id, 'warn', '总结中…（解压 + 蒸馏 + 归并，约 30–90 秒）');
+  try {
+    const r = await fetch(`/api/sessions/${id}/summarize`, {
+      method: 'POST', headers: {'content-type': 'application/json'},
+      body: JSON.stringify({file, url: location.origin})
+    });
+    const d = await r.json();
+    if (!r.ok) { setMsg(id, 'bad', d.detail || '总结失败'); return; }
+    previewSession[id] = d.session_id;
+    setMsg(id, d.claims ? 'ok' : 'warn',
+           d.claims ? `总结完成：${d.claims} 条待确认（未入库）` : `没有抽到可复用结论：${d.note || ''}`);
+    refreshHint(id, d.claims || 0);
+  } catch (e) { setMsg(id, 'bad', '请求失败：' + e); }
+}
+
+async function upload(id) {
+  const target = previewSession[id] || id;
+  setMsg(id, 'warn', '上传中…');
+  try {
+    const r = await fetch(`/api/sessions/${target}/upload`, {method: 'POST'});
+    const d = await r.json();
+    if (!r.ok) { setMsg(id, 'bad', d.detail || '上传失败'); return; }
+    setMsg(id, 'ok', `已写入 ${d.project}：${d.activated} 条 active，${d.filtered} 条按影响面过滤`);
+    refreshHint(id, 0);
+  } catch (e) { setMsg(id, 'bad', '请求失败：' + e); }
+}
+</script>
+</body>
+</html>

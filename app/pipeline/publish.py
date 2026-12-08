@@ -24,7 +24,7 @@ def _has_test_cmd(anchors: dict) -> bool:
 
 def publish_claims(session_id: int, author_id: int, claims: list[dict],
                    anchors: dict, conn=None, decisions: list[dict] | None = None,
-                   repo: str | None = None) -> list[dict]:
+                   repo: str | None = None, preview: bool = False) -> list[dict]:
     """decisions 与 claims 等长，来自 merge.decide()；缺省时退化为精确 key 匹配。
 
     repo 必填：无项目归属的知识不允许入库（隐私红线，见 D19）。
@@ -53,30 +53,37 @@ def publish_claims(session_id: int, author_id: int, claims: list[dict],
             strength = calc_verify_strength(scope, is_ver, bool(code_ref))
             publish_ok = blast in BLAST_PUBLISH_ALLOW
 
-            # 先看归并决策；没有再退回精确 key 匹配
-            decision = decisions[idx] if idx < len(decisions) else {"op": "new"}
+            # 预览阶段一律新建 preview 行，绝不动已有 active——否则"只看不写"是假的
+            if preview:
+                decisions = []
+                decision = {"op": "new"}
+            else:
+                # 先看归并决策；没有再退回精确 key 匹配
+                decision = decisions[idx] if idx < len(decisions) else {"op": "new"}
             row = None
-            if decision.get("op") == "merge" and decision.get("target_id"):
+            if not preview and decision.get("op") == "merge" and decision.get("target_id"):
                 row = conn.execute(
                     "SELECT * FROM claims WHERE id=? AND state='active'",
                     (decision["target_id"],),
                 ).fetchone()
-            if row is None:
+            if row is None and not preview:
                 row = conn.execute(
                     "SELECT * FROM claims WHERE subject=? AND predicate=? AND state='active'",
                     (subject, predicate),
                 ).fetchone()
 
             if row is None:
-                state = "active" if publish_ok else "filtered"
+                state = "preview" if preview else ("active" if publish_ok else "filtered")
                 cur = conn.execute(
                     """INSERT INTO claims (repo,subject,predicate,value,kind,scope,verify_strength,code_ref,blast_radius,state)
                        VALUES (?,?,?,?,?,?,?,?,?,?)""",
                     (repo, subject, predicate, value, kind, scope, strength, dumps(code_ref), blast, state),
                 )
-                claim_id, action, rev = cur.lastrowid, ("created" if publish_ok else "filtered"), 1
-                why = ("首次入库" if publish_ok
-                       else f"首次入库但影响面={blast}被过滤，未激活")
+                claim_id = cur.lastrowid
+                action = {"preview": "previewed", "active": "created"}.get(state, "filtered")
+                rev = 1
+                why = {"preview": "总结完成，待人工确认上传",
+                       "active": "首次入库"}.get(state, f"首次入库但影响面={blast}被过滤，未激活")
                 conn.execute(
                     """INSERT INTO claim_revisions (claim_id,rev,prev_value,new_value,new_state,by_session,why)
                        VALUES (?,?,?,?,?,?,?)""",

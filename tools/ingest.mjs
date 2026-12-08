@@ -15,6 +15,7 @@ const arg = (k, d) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i
 const URL_BASE = arg('url', 'http://127.0.0.1:8000').replace(/\/$/, '');
 const AUTHOR = arg('author', 'anonymous');
 const REMOTE_OVERRIDE = arg('remote');
+const PREVIEW = argv.includes('--preview');
 
 // 项目身份来自远端仓，不是本地路径。取 origin，失败返回 null（服务端会记为未归属）。
 function gitRemote(cwd) {
@@ -133,6 +134,7 @@ async function post(file, dumpPath) {
     capture_mode: 'plugin',
     cwd: header?.cwd,
     remote,
+    preview: PREVIEW,
     trigger: 'manual',
     events,
   };

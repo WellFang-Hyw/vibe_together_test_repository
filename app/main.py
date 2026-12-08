@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from starlette.requests import Request
 
 from .db import connect, dumps, init_db, loads
 from .config import (BLAST_INJECT_ALLOW, BLAST_PUBLISH_ALLOW, CATALOG_MAX, CTX_MAX_CLAIMS,
-                     CTX_TOKEN_BUDGET, blast_key)
+                     CTX_TOKEN_BUDGET, ROOT, blast_key)
 from .pipeline import anchor as anchor_mod
 from .pipeline import gate as gate_mod
 from .pipeline import merge as merge_mod
@@ -142,13 +143,18 @@ def ingest(payload: dict) -> dict:
         claims, errors = extract_claims(cleaned)
         # 孤儿会话（无 remote）不做归并：没有项目坐标系，合并等于乱并
         repo_key = session_meta.get("repo")
-        decisions = merge_mod.decide(conn, claims, repo=repo_key) if (claims and repo_key) else []
+        preview = bool(payload.get("preview"))
+        # 预览阶段不归并：不读也不改已有 claim，等上传时再决定合并到哪条
+        decisions = (merge_mod.decide(conn, claims, repo=repo_key)
+                     if (claims and repo_key and not preview) else [])
         results = (publish_mod.publish_claims(sid, author_id, claims, anchors,
                                               conn=conn, decisions=decisions,
-                                              repo=session_meta.get("repo"))
+                                              repo=session_meta.get("repo"),
+                                              preview=preview)
                    if claims else [])
         # 三态要分清：模型没抽到 / 调用失败 / 正常入库
-        status = "published" if claims else ("received" if errors else "discarded")
+        status = ("summarized" if any(r.get("action") == "previewed" for r in results)
+                  else "published" if claims else ("received" if errors else "discarded"))
         conn.execute(
             "UPDATE sessions SET status=?, distilled_at=datetime('now'), error=? WHERE id=?",
             (status, ("; ".join(errors)[:1000] or None), sid),
@@ -225,6 +231,179 @@ def assign_project(session_id: int, payload: dict) -> dict:
                 "WHERE id=? AND state='orphan'", (key, cid))
             n += cur.rowcount
     return {"session_id": session_id, "project": key, "reactivated": n}
+
+
+def _git_remote(path: str | None) -> str | None:
+    """服务端读路径的 origin（控制台与平台同机时可用）。"""
+    if not path:
+        return None
+    try:
+        out = subprocess.run(["git", "-C", path, "remote", "get-url", "origin"],
+                             capture_output=True, text=True, timeout=10)
+        if out.returncode == 0:
+            return out.stdout.strip() or None
+    except Exception:
+        return None
+    return None
+
+
+@app.post("/api/sessions/{session_id}/gitpath")
+def set_git_path(session_id: int, payload: dict) -> dict:
+    """显式指定会话所属 git 路径。未设置 = 不激活（不总结、不上传）。"""
+    path = (payload.get("path") or "").strip()
+    with connect() as conn:
+        s = conn.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
+        if not s:
+            raise HTTPException(404, "session not found")
+        if not path:
+            conn.execute("UPDATE sessions SET git_path=NULL, binding_src=NULL WHERE id=?", (session_id,))
+            return {"ok": True, "active": False, "project": None}
+        raw = _git_remote(path)
+        key = normalize_remote(raw)
+        if not key:
+            raise HTTPException(400, f"该路径取不到 git remote：{path}")
+        cwd_raw = _git_remote(s["cwd"]) if s["cwd"] else None
+        cwd_key = normalize_remote(cwd_raw)
+        conn.execute(
+            "UPDATE sessions SET git_path=?, repo=?, remote=?, binding_src='manual' WHERE id=?",
+            (path, key, raw, session_id),
+        )
+        shadowed = [dict(r) for r in conn.execute(
+            "SELECT id, subject, predicate FROM claims WHERE repo=? AND state='active'", (key,))]
+    return {
+        "ok": True, "active": True,
+        "project": key, "project_name": project_name(key),
+        "cwd_project": cwd_key,
+        "matches_cwd": None if not cwd_key else cwd_key == key,
+        "existing_claims": len(shadowed),
+    }
+
+
+@app.post("/api/sessions/{session_id}/upload")
+def upload_preview(session_id: int) -> dict:
+    """把「总结」产出的 preview claim 正式写入该 git 仓对应的项目。"""
+    with connect() as conn:
+        s = conn.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
+        if not s:
+            raise HTTPException(404, "session not found")
+        if not s["git_path"] or not s["repo"]:
+            raise HTTPException(409, "未设置 git 路径：插件处于未激活状态，不会上传")
+
+        # 校验：会话实际改的代码，必须与设置的 git 路径属于同一个仓
+        cwd_key = normalize_remote(_git_remote(s["cwd"])) if s["cwd"] else None
+        if cwd_key and cwd_key != s["repo"]:
+            raise HTTPException(
+                409,
+                f"git 路径不一致：设置的是 {s['repo']}，而会话所在目录属于 {cwd_key}。"
+                "拒绝写入，避免把知识写到错误的项目。",
+            )
+
+        ids = [r["claim_id"] for r in conn.execute(
+            """SELECT DISTINCT e.claim_id FROM claim_evidence e
+               JOIN claims c ON c.id=e.claim_id
+               WHERE e.session_id=? AND c.state='preview'""", (session_id,))]
+        if not ids:
+            return {"session_id": session_id, "project": s["repo"], "activated": 0,
+                    "filtered": 0, "total": 0}
+
+        # 把 preview 行还原成候选，走正常发布路径（含归并），再废弃旧的 preview 行。
+        # 这样"上传"才真正决定：合并到已有条目 / 新建。
+        cands = [dict(r) for r in conn.execute(
+            f"SELECT * FROM claims WHERE id IN ({','.join('?' * len(ids))})", ids)]
+        candidates = [{
+            "kind": c["kind"], "subject": c["subject"], "predicate": c["predicate"],
+            "value": c["value"], "scope": c["scope"],
+            "blast_radius": c["blast_radius"],
+            "code_ref": loads(c["code_ref"]),
+            "verified": False,
+        } for c in cands]
+        decisions = merge_mod.decide(conn, candidates, repo=s["repo"])
+        anchors_row = conn.execute(
+            "SELECT * FROM session_anchors WHERE session_id=?", (session_id,)).fetchone()
+        anchors = {
+            "files_read": loads(anchors_row["files_read"]) or [] if anchors_row else [],
+            "files_written": loads(anchors_row["files_written"]) or [] if anchors_row else [],
+            "commands": loads(anchors_row["commands"]) or [] if anchors_row else [],
+            "test_setups": loads(anchors_row["test_setups"]) or [] if anchors_row else [],
+            "skipped": [],
+        }
+        results = publish_mod.publish_claims(session_id, s["author_id"], candidates, anchors,
+                                             conn=conn, decisions=decisions, repo=s["repo"])
+        for cid in ids:
+            conn.execute("UPDATE claims SET state='discarded', updated_at=datetime('now') WHERE id=?", (cid,))
+        conn.execute("UPDATE sessions SET status='published' WHERE id=?", (session_id,))
+
+    activated = sum(1 for r in results if r["action"] == "created")
+    filtered = sum(1 for r in results if r["action"] == "filtered")
+    return {"session_id": session_id, "project": s["repo"], "activated": activated,
+            "filtered": filtered, "total": len(results),
+            "merged": sum(1 for r in results if r["action"] == "merged")}
+
+
+@app.get("/console", response_class=HTMLResponse)
+def console(request: Request):
+    with connect() as conn:
+        sessions = [dict(r) for r in conn.execute(
+            """SELECT s.*, u.name AS author FROM sessions s LEFT JOIN users u ON u.id=s.author_id
+               ORDER BY s.id DESC LIMIT 30""").fetchall()]
+        for s in sessions:
+            s["project_name"] = project_name(s.get("repo"))
+            s["local_folder"] = local_folder(s.get("cwd"))
+            s["preview_count"] = conn.execute(
+                """SELECT COUNT(*) c FROM claims c WHERE c.state='preview' AND c.id IN
+                   (SELECT claim_id FROM claim_evidence WHERE session_id=?)""", (s["id"],)).fetchone()["c"]
+    return TEMPLATES.TemplateResponse(request, "console.html", {"sessions": sessions})
+
+
+@app.post("/api/sessions/{session_id}/summarize")
+def summarize(session_id: int, payload: dict, request: Request) -> dict:
+    """总结：把会话文件蒸馏成 preview（不入库）。需要已设置 git 路径。
+
+    实现上是调用本地 CLI（解压 zstd 在 Node 侧），因此要求平台与客户端同机。
+    """
+    file = (payload.get("file") or "").strip()
+    if not file:
+        raise HTTPException(400, "需要 session 文件路径")
+    if not Path(file).exists():
+        raise HTTPException(400, f"文件不存在：{file}")
+    with connect() as conn:
+        s = conn.execute(
+            """SELECT s.*, u.name AS author FROM sessions s LEFT JOIN users u ON u.id=s.author_id
+               WHERE s.id=?""", (session_id,)).fetchone()
+        if not s:
+            raise HTTPException(404, "session not found")
+        if not s["git_path"] or not s["repo"]:
+            raise HTTPException(409, "未设置 git 路径：插件处于未激活状态，不会总结")
+
+    url = payload.get("url") or str(request.base_url).rstrip("/")
+    cmd = ["node", "tools/ingest.mjs", "--file", file, "--author", s["author"] or "anonymous",
+           "--remote", s["remote"] or s["repo"], "--url", url, "--preview"]
+    with connect() as conn:
+        prev_max = conn.execute("SELECT COALESCE(MAX(id),0) m FROM sessions").fetchone()["m"]
+    try:
+        out = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, timeout=900)
+    except subprocess.TimeoutExpired:
+        raise HTTPException(504, "总结超时")
+    if out.returncode != 0:
+        raise HTTPException(500, (out.stderr or out.stdout)[-500:])
+
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT id, status FROM sessions WHERE id>? ORDER BY id DESC LIMIT 1", (prev_max,)).fetchone()
+        if not row:
+            return {"ok": True, "claims": 0, "session_id": None,
+                    "note": (out.stdout or "").strip()[-400:]}
+        new_id = row["id"]
+        # 预览会话继承源会话的 git 路径绑定，否则上传时会被判为未激活
+        conn.execute(
+            "UPDATE sessions SET git_path=?, repo=?, remote=?, binding_src='manual' WHERE id=?",
+            (s["git_path"], s["repo"], s["remote"], new_id),
+        )
+        n = conn.execute(
+            """SELECT COUNT(*) c FROM claims WHERE state='preview' AND id IN
+               (SELECT claim_id FROM claim_evidence WHERE session_id=?)""", (new_id,)).fetchone()["c"]
+    return {"ok": True, "claims": n, "session_id": new_id if n else None,
+            "status": row["status"], "log": (out.stdout or "").strip()[-400:]}
 
 
 @app.post("/api/sessions/{session_id}/withdraw")

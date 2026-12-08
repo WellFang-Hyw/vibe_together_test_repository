@@ -28,3 +28,8 @@ Thumbs.db
 # 本地临时脚本
 _*.py
 _*.mjs
+
+# 本地演示/临时
+_demorepo/
+_dsrcdocs/
+_*.mjs.orig
