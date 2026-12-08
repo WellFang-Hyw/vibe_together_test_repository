@@ -51,6 +51,17 @@ node tools/ingest.mjs --dir tests/fixtures/sessions --author alice
 node tools/ingest.mjs --file "%USERPROFILE%\.dsh\sessions\<workspace>\<session>\session.v4.jsonl.zstd" --author alice
 ```
 
+## 合入主干才能入库（D21）
+
+有代码改动的会话，HEAD commit 必须已在主干历史里才允许入库；未合并分支上的结论只在该分支成立，**HTTP 409 拒收**（不落 draft、不落库）。
+
+```bash
+node tools/ingest.mjs --file <session> --author alice            # 自动判定
+node tools/ingest.mjs --file <session> --author alice --base origin/main   # 显式指定主干
+```
+
+零改动的排查类会话不受此限（不涉及未合并分支），`commit_sha` 记空。
+
 ## MCP server（agent 读侧）
 
 ```bash

@@ -25,7 +25,8 @@ def _has_test_cmd(anchors: dict) -> bool:
 
 def publish_claims(session_id: int, author_id: int, claims: list[dict],
                    anchors: dict, conn=None, decisions: list[dict] | None = None,
-                   repo: str | None = None, preview: bool = False) -> list[dict]:
+                   repo: str | None = None, preview: bool = False,
+                   commit_sha: str | None = None) -> list[dict]:
     """decisions 与 claims 等长，来自 merge.decide()；缺省时退化为精确 key 匹配。
 
     repo 必填：无项目归属的知识不允许入库（隐私红线，见 D19）。
@@ -76,9 +77,10 @@ def publish_claims(session_id: int, author_id: int, claims: list[dict],
             if row is None:
                 state = "preview" if preview else ("active" if publish_ok else "filtered")
                 cur = conn.execute(
-                    """INSERT INTO claims (repo,subject,predicate,value,kind,scope,verify_strength,code_ref,blast_radius,state)
-                       VALUES (?,?,?,?,?,?,?,?,?,?)""",
-                    (repo, subject, predicate, value, kind, scope, strength, dumps(code_ref), blast, state),
+                    """INSERT INTO claims (repo,subject,predicate,value,kind,scope,verify_strength,code_ref,blast_radius,state,commit_sha)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                    (repo, subject, predicate, value, kind, scope, strength,
+                     dumps(code_ref), blast, state, commit_sha),
                 )
                 claim_id = cur.lastrowid
                 action = {"preview": "previewed", "active": "created"}.get(state, "filtered")
@@ -92,7 +94,10 @@ def publish_claims(session_id: int, author_id: int, claims: list[dict],
                 )
             elif row["value"].strip() == value:
                 claim_id, action, rev = row["id"], "unchanged", row["current_rev"]
-                # 不变值也补证据，但不升置信度
+                # 值没变也补上新的 commit 绑定（多一次会话确认同一结论，是有价值的）
+                conn.execute(
+                    "UPDATE claims SET commit_sha=COALESCE(?, commit_sha), "
+                    "repo=COALESCE(repo, ?) WHERE id=?", (commit_sha, repo, claim_id))
             else:
                 claim_id, action, rev = row["id"], "updated", row["current_rev"] + 1
                 merged = decision.get("op") == "merge"
@@ -101,9 +106,11 @@ def publish_claims(session_id: int, author_id: int, claims: list[dict],
                 conn.execute(
                     """UPDATE claims
                        SET value=?, kind=?, scope=?, verify_strength=?, code_ref=?, blast_radius=?,
-                           repo=COALESCE(repo, ?), current_rev=?, updated_at=datetime('now')
+                           repo=COALESCE(repo, ?), commit_sha=COALESCE(?, commit_sha),
+                           current_rev=?, updated_at=datetime('now')
                        WHERE id=?""",
-                    (new_value, kind, scope, strength, dumps(code_ref), blast, repo, rev, claim_id),
+                    (new_value, kind, scope, strength, dumps(code_ref), blast, repo,
+                     commit_sha, rev, claim_id),
                 )
                 if merged:
                     action = "merged"

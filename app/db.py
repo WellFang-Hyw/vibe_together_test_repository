@@ -34,6 +34,13 @@ def _migrate(conn) -> None:
         conn.execute("ALTER TABLE sessions ADD COLUMN remote TEXT")
     if "git_path" not in scols:
         conn.execute("ALTER TABLE sessions ADD COLUMN git_path TEXT")
+    for col in ("head_sha", "base_branch", "merged"):
+        if col not in scols:
+            conn.execute(f"ALTER TABLE sessions ADD COLUMN {col} " +
+                         ("INTEGER" if col in ("merged",) else "TEXT"))
+    ccols = {r[1] for r in conn.execute("PRAGMA table_info(claims)")}
+    if "commit_sha" not in ccols:
+        conn.execute("ALTER TABLE claims ADD COLUMN commit_sha TEXT")
 
 
 @contextmanager

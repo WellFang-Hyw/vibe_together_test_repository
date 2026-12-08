@@ -330,6 +330,50 @@ def test_issue_not_created_in_preview(tmp_path):
     assert issues.list_open_issues(conn) == []
 
 
+def _git(repo, *args):
+    import subprocess
+    return subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", *args],
+        capture_output=True, text=True)
+
+
+def test_gitutil_detects_unmerged_branch(tmp_path):
+    """未合并的分支头，is_merged 必须是 False；合入后变 True。"""
+    import subprocess
+    from app.gitutil import is_merged
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    (repo / "a.txt").write_text("a", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "init")
+
+    _git(repo, "checkout", "-qb", "feature")
+    (repo / "b.txt").write_text("b", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "feat")
+    head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+    assert is_merged(str(repo), head, "main") is False
+
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge", "feature")
+    assert is_merged(str(repo), head, "main") is True
+
+
+def test_publish_stores_commit_sha(tmp_path):
+    from app.pipeline import publish
+    conn = _seed(tmp_path)
+    anchors = {"files_read": [], "files_written": [], "commands": [], "test_setups": []}
+    claim = {"kind": "fact", "subject": "构建", "predicate": "命令", "value": "pnpm -w build",
+             "scope": "全环境", "verified": False, "blast_radius": "high"}
+    publish.publish_claims(1, 1, [claim], anchors, conn=conn, repo="github.com/o/r",
+                           commit_sha="deadbeef")
+    row = conn.execute("SELECT commit_sha FROM claims WHERE subject='构建'").fetchone()
+    assert row["commit_sha"] == "deadbeef"
+
+
 def test_normalize_remote_variants():
     from app.project import normalize_remote, project_name
     assert normalize_remote("git@github.com:Owner/Repo.git") == "github.com/owner/repo"

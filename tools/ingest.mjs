@@ -15,7 +15,39 @@ const arg = (k, d) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i
 const URL_BASE = arg('url', 'http://127.0.0.1:8000').replace(/\/$/, '');
 const AUTHOR = arg('author', 'anonymous');
 const REMOTE_OVERRIDE = arg('remote');
+const BASE_OVERRIDE = arg('base');
 const PREVIEW = argv.includes('--preview');
+
+// 主干判定（D21）：只有已合入主干的改动才允许进知识库。
+// 未合并分支上的结论只在该分支成立，让全组 agent 依赖它 = 把半成品当事实。
+function gitInfo(cwd) {
+  if (!cwd) return { head: null, base: null, merged: null };
+  const run = (args) => {
+    try {
+      return execFileSync('git', ['-C', cwd, ...args],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    } catch { return null; }
+  };
+  const head = run(['rev-parse', 'HEAD']);
+  if (!head) return { head: null, base: null, merged: null };
+
+  let base = BASE_OVERRIDE || run(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']);
+  if (!base) {
+    for (const cand of ['origin/main', 'origin/master', 'main', 'master']) {
+      if (run(['rev-parse', '--verify', cand])) { base = cand; break; }
+    }
+  }
+  if (!base) return { head, base: null, merged: null };
+
+  let merged = null;
+  try {
+    execFileSync('git', ['-C', cwd, 'merge-base', '--is-ancestor', head, base], { stdio: 'ignore' });
+    merged = true;
+  } catch (e) {
+    merged = e.status === 1 ? false : null;
+  }
+  return { head, base, merged };
+}
 
 // 项目身份来自远端仓，不是本地路径。取 origin，失败返回 null（服务端会记为未归属）。
 function gitRemote(cwd) {
@@ -128,6 +160,15 @@ async function post(file, dumpPath) {
   const { events } = toEvents(recs);
   if (!events.length) { console.log(`skip (no events): ${path.basename(file)}`); return null; }
 
+  // ③ 有 commit 的会话必须已合入主干；零改动的排查会话不受限
+  const info = gitInfo(header?.cwd);
+  if (info.head && info.merged !== true) {
+    const why = info.merged === false ? '当前 HEAD 不在主干历史里（未合并）' : '无法判定是否已合入主干';
+    console.log(`${path.basename(file).padEnd(34)} SKIP       ${why}；` +
+                `未合并分支的结论只在该分支成立，不进团队知识库。合并后再总结（或加 --base <main>）`);
+    return null;
+  }
+
   const body = {
     author: AUTHOR,
     agent_app: 'dsh',
@@ -135,6 +176,9 @@ async function post(file, dumpPath) {
     cwd: header?.cwd,
     remote,
     preview: PREVIEW,
+    head_sha: info.head,
+    base_branch: info.base,
+    merged: info.merged,
     trigger: 'manual',
     events,
   };

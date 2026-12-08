@@ -11,6 +11,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.requests import Request
 
 from .db import connect, dumps, init_db, loads
+from . import gitutil
 from .config import (BLAST_INJECT_ALLOW, BLAST_PUBLISH_ALLOW, CATALOG_MAX, CTX_MAX_CLAIMS,
                      CTX_TOKEN_BUDGET, ROOT, blast_key)
 from .export import export_markdown
@@ -109,8 +110,25 @@ def ingest(payload: dict) -> dict:
     # 2) 锚点：纯程序
     anchors = anchor_mod.extract(cleaned)
 
-    # 3) 门禁：用本地 cwd 做路径归属判断（project key 不是路径）
+    # 3) 合入主干校验（D21）：有代码修改的会话，commit 必须已在主干历史里。
+    #    零改动的排查类会话不受此限（它不涉及未合并分支），commit_sha 记空。
     commits = payload.get("commits") or []
+    head_sha = payload.get("head_sha")
+    base_branch = payload.get("base_branch")
+    merged = payload.get("merged")
+    has_changes = bool(head_sha or commits)
+    if has_changes:
+        if merged is None:
+            probe = session_meta["cwd"] or payload.get("git_path")
+            merged = gitutil.is_merged(probe, head_sha, base_branch) if (probe and head_sha) else None
+        if merged is not True:
+            raise HTTPException(
+                409,
+                "拒绝接收：该会话的改动没有合入主干（或无法确认）。未合并分支上的结论只在该分支成立，"
+                "不能进团队知识库。合并到目标分支后再总结。",
+            )
+
+    # 3) 门禁：用本地 cwd 做路径归属判断（project key 不是路径）
     keep, gate_reason = gate_mod.should_distill(
         anchors, [session_meta["cwd"]] if session_meta["cwd"] else [], len(commits)
     )
@@ -119,10 +137,13 @@ def ingest(payload: dict) -> dict:
         author_id = _author_id(conn, session_meta["author"])
         sid = conn.execute(
             """INSERT INTO sessions
-               (author_id,agent_app,capture_mode,cwd,repo,remote,binding_src,lifecycle,status,trigger,last_chunk_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,datetime('now'))""",
+               (author_id,agent_app,capture_mode,cwd,repo,remote,git_path,head_sha,base_branch,merged,
+                binding_src,lifecycle,status,trigger,last_chunk_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'))""",
             (author_id, session_meta["agent_app"], session_meta["capture_mode"],
              session_meta["cwd"], session_meta["repo"], session_meta["remote"],
+             payload.get("git_path"), head_sha, base_branch,
+             (1 if merged is True else 0 if merged is False else None),
              "git_remote" if project_key else "unknown",
              "closed", "received" if keep else "gated_out", session_meta["trigger"]),
         ).lastrowid
@@ -157,7 +178,7 @@ def ingest(payload: dict) -> dict:
         results = (publish_mod.publish_claims(sid, author_id, claims, anchors,
                                               conn=conn, decisions=decisions,
                                               repo=session_meta.get("repo"),
-                                              preview=preview)
+                                              preview=preview, commit_sha=head_sha)
                    if claims else [])
         # 三态要分清：模型没抽到 / 调用失败 / 正常入库
         status = ("summarized" if any(r.get("action") == "previewed" for r in results)
@@ -335,7 +356,8 @@ def upload_preview(session_id: int) -> dict:
             "skipped": [],
         }
         results = publish_mod.publish_claims(session_id, s["author_id"], candidates, anchors,
-                                             conn=conn, decisions=decisions, repo=s["repo"])
+                                             conn=conn, decisions=decisions, repo=s["repo"],
+                                             commit_sha=s["head_sha"])
         for cid in ids:
             conn.execute("UPDATE claims SET state='discarded', updated_at=datetime('now') WHERE id=?", (cid,))
         conn.execute("UPDATE sessions SET status='published' WHERE id=?", (session_id,))
