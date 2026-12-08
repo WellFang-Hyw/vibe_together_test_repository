@@ -13,6 +13,7 @@ from .db import connect, dumps, init_db, loads
 from .config import CATALOG_MAX, CTX_MAX_CLAIMS, CTX_TOKEN_BUDGET
 from .pipeline import anchor as anchor_mod
 from .pipeline import gate as gate_mod
+from .pipeline import merge as merge_mod
 from .pipeline import publish as publish_mod
 from .pipeline.extract import extract_claims
 from .pipeline.redact import redact_obj
@@ -109,9 +110,12 @@ def ingest(payload: dict) -> dict:
             return {"session_id": sid, "gated_out": True, "reason": gate_reason,
                     "anchors": _anchor_counts(anchors), "claims": []}
 
-        # 4) 蒸馏 + 发布
+        # 4) 蒸馏 + 归并 + 发布
         claims, errors = extract_claims(cleaned)
-        results = publish_mod.publish_claims(sid, author_id, claims, anchors, conn=conn) if claims else []
+        decisions = merge_mod.decide(conn, claims) if claims else []
+        results = (publish_mod.publish_claims(sid, author_id, claims, anchors,
+                                              conn=conn, decisions=decisions)
+                   if claims else [])
         # 三态要分清：模型没抽到 / 调用失败 / 正常入库
         status = "published" if claims else ("received" if errors else "discarded")
         conn.execute(

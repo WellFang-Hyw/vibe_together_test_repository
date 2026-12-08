@@ -22,7 +22,8 @@ def _has_test_cmd(anchors: dict) -> bool:
 
 
 def publish_claims(session_id: int, author_id: int, claims: list[dict],
-                   anchors: dict, conn=None) -> list[dict]:
+                   anchors: dict, conn=None, decisions: list[dict] | None = None) -> list[dict]:
+    """decisions 与 claims 等长，来自 merge.decide()；缺省时退化为精确 key 匹配。"""
     results = []
     own = conn is None
     ctx = connect() if own else conn
@@ -30,7 +31,8 @@ def publish_claims(session_id: int, author_id: int, claims: list[dict],
         conn = ctx.__enter__()
     try:
         test_run = _has_test_cmd(anchors)
-        for c in claims:
+        decisions = decisions or []
+        for idx, c in enumerate(claims):
             subject = (c.get("subject") or "").strip()
             predicate = (c.get("predicate") or "").strip()
             value = (c.get("value") or "").strip()
@@ -42,10 +44,19 @@ def publish_claims(session_id: int, author_id: int, claims: list[dict],
             is_ver = bool(c.get("verified")) and test_run
             strength = calc_verify_strength(scope, is_ver, bool(code_ref))
 
-            row = conn.execute(
-                "SELECT * FROM claims WHERE subject=? AND predicate=? AND state='active'",
-                (subject, predicate),
-            ).fetchone()
+            # 先看归并决策；没有再退回精确 key 匹配
+            decision = decisions[idx] if idx < len(decisions) else {"op": "new"}
+            row = None
+            if decision.get("op") == "merge" and decision.get("target_id"):
+                row = conn.execute(
+                    "SELECT * FROM claims WHERE id=? AND state='active'",
+                    (decision["target_id"],),
+                ).fetchone()
+            if row is None:
+                row = conn.execute(
+                    "SELECT * FROM claims WHERE subject=? AND predicate=? AND state='active'",
+                    (subject, predicate),
+                ).fetchone()
 
             if row is None:
                 cur = conn.execute(
@@ -64,19 +75,27 @@ def publish_claims(session_id: int, author_id: int, claims: list[dict],
                 # 不变值也补证据，但不升置信度
             else:
                 claim_id, action, rev = row["id"], "updated", row["current_rev"] + 1
+                merged = decision.get("op") == "merge"
+                # 归并时保留信息量更大的那条 value，避免用短句覆盖长句
+                new_value = value if len(value) >= len(row["value"] or "") else row["value"]
                 conn.execute(
                     """UPDATE claims
                        SET value=?, kind=?, scope=?, verify_strength=?, code_ref=?,
                            current_rev=?, updated_at=datetime('now')
                        WHERE id=?""",
-                    (value, kind, scope, strength, dumps(code_ref), rev, claim_id),
+                    (new_value, kind, scope, strength, dumps(code_ref), rev, claim_id),
                 )
+                if merged:
+                    action = "merged"
                 # D11：合并成功 ≠ 结论正确，置信度不因「改了」而提升
+                why = (f"归并到 #{claim_id}（原主体：{row['subject']} / {row['predicate']}）"
+                       if merged and (row["subject"] != subject or row["predicate"] != predicate)
+                       else ("归并（同主体）" if merged else "更新（无冲突）"))
                 conn.execute(
                     """INSERT INTO claim_revisions
                        (claim_id,rev,prev_value,new_value,prev_state,new_state,by_session,why)
                        VALUES (?,?,?,?,?,?,?,?)""",
-                    (claim_id, rev, row["value"], value, row["state"], "active", session_id, "更新（无冲突）"),
+                    (claim_id, rev, row["value"], new_value, row["state"], "active", session_id, why),
                 )
 
             conn.execute(

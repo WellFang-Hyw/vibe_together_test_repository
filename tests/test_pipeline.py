@@ -85,3 +85,65 @@ def test_segments_split_on_size():
     segs = _segments(events, max_chars=24000)
     assert len(segs) >= 3
     assert sum(len(s) for s in segs) == 6
+
+
+def test_similar_same_topic_scores_higher_than_unrelated():
+    from app.pipeline import similar
+    base = {"subject": "session 蒸馏触发", "predicate": "触发源", "value": "双触发源：收尾触发 + 提交触发"}
+    close = {"subject": "session 蒸馏触发", "predicate": "触发源与 commit 绑定", "value": "双触发源与 commit 绑定"}
+    far = {"subject": "注入预算", "predicate": "分层", "value": "pinned / 开工加载 / 按需检索"}
+
+    class Row(dict):
+        def __getitem__(self, k):
+            return dict.__getitem__(self, k)
+
+    row = Row(id=1, subject=base["subject"], predicate=base["predicate"], value=base["value"])
+    assert similar.score(close, row) > similar.score(far, row)
+
+
+def test_merge_decide_merges_same_topic(tmp_path):
+    """stub 模式下，相似度够高的候选应被判为 merge 到已有条目。"""
+    from app.db import init_db, connect
+    from app.pipeline import merge
+
+    db = tmp_path / "t.db"
+    init_db(db)
+    with connect(db) as conn:
+        cid = conn.execute(
+            """INSERT INTO claims (subject,predicate,value,kind,scope,verify_strength)
+               VALUES ('session 蒸馏触发','触发源','双触发源：收尾触发 + 提交触发','decision','全环境','弱')"""
+        ).lastrowid
+        cands = [{"subject": "session 蒸馏触发", "predicate": "触发源",
+                  "value": "双触发源：收尾触发 + 提交触发", "kind": "decision",
+                  "scope": "全环境", "verified": False, "code_ref": None}]
+        decisions = merge.decide(conn, cands, provider="stub")
+    assert decisions[0]["op"] == "merge"
+    assert decisions[0]["target_id"] == cid
+
+
+def test_publish_merge_keeps_single_row(tmp_path):
+    """归并后同一主题不应产生第二条 active claim。"""
+    from app.db import init_db, connect
+    from app.pipeline import publish
+
+    db = tmp_path / "t.db"
+    init_db(db)
+    anchors = {"files_read": [], "files_written": [], "commands": [], "test_setups": []}
+    with connect(db) as conn:
+        conn.execute("INSERT INTO users (id,name) VALUES (1,'u')")
+        sid = conn.execute(
+            "INSERT INTO sessions (author_id,agent_app,capture_mode,status) VALUES (1,'dsh','plugin','received')"
+        ).lastrowid
+        first = [{"kind": "decision", "subject": "触发", "predicate": "来源",
+                  "value": "双触发源", "scope": "全环境", "verified": False}]
+        publish.publish_claims(sid, 1, first, anchors, conn=conn)
+        second = [{"kind": "decision", "subject": "触发机制", "predicate": "分层设计",
+                   "value": "双触发源：收尾 + 提交，共四层", "scope": "全环境", "verified": False}]
+        decisions = [{"op": "merge", "target_id": 1}]
+        publish.publish_claims(sid, 1, second, anchors, conn=conn, decisions=decisions)
+        n = conn.execute("SELECT COUNT(*) c FROM claims WHERE state='active'").fetchone()["c"]
+        row = conn.execute("SELECT * FROM claims WHERE id=1").fetchone()
+    assert n == 1
+    assert row["current_rev"] == 2
+    # 归并保留信息量更大的那条
+    assert row["value"].startswith("双触发源：收尾 + 提交")
