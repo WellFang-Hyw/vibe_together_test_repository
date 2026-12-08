@@ -6,20 +6,26 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse
 from fastapi.templating import Jinja2Templates
 from starlette.requests import Request
 
 from .db import connect, dumps, init_db, loads
 from .config import (BLAST_INJECT_ALLOW, BLAST_PUBLISH_ALLOW, CATALOG_MAX, CTX_MAX_CLAIMS,
                      CTX_TOKEN_BUDGET, ROOT, blast_key)
+from .export import export_markdown
+from .metrics import compute as compute_metrics
 from .pipeline import anchor as anchor_mod
 from .pipeline import gate as gate_mod
+from .pipeline import lifecycle as lifecycle_mod
 from .pipeline import merge as merge_mod
 from .pipeline import publish as publish_mod
+from .pipeline import verify as verify_mod
 from .pipeline.extract import extract_claims
 from .pipeline.redact import redact_obj
+from .pipeline.verify import verify_repo
 from .project import local_folder, normalize_remote, project_host, project_name
+from .retrieval.context import build_context
 
 app = FastAPI(title="memory-hub", version="0.1.0")
 TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "web" / "templates"))
@@ -355,6 +361,64 @@ def console(request: Request):
     return TEMPLATES.TemplateResponse(request, "console.html", {"sessions": sessions})
 
 
+@app.get("/api/metrics")
+def metrics() -> dict:
+    with connect() as conn:
+        return compute_metrics(conn)
+
+
+@app.get("/api/export")
+def export(repo: str):
+    """导出 agent 中立上下文包（D4）。"""
+    key = normalize_remote(repo) or repo
+    with connect() as conn:
+        md = export_markdown(conn, key)
+    return PlainTextResponse(md, media_type="text/markdown; charset=utf-8")
+
+
+@app.post("/api/hooks/commit")
+def commit_hook(payload: dict) -> dict:
+    """提交触发（CI / webhook）：记录 commit 绑定并触发该项目的 code_ref 重校验。"""
+    key = normalize_remote(payload.get("repo") or payload.get("remote"))
+    if not key:
+        raise HTTPException(400, "需要可识别的项目（git remote）")
+    commits = payload.get("commits") or []
+    bound = 0
+    with connect() as conn:
+        author = payload.get("author") or "ci"
+        row = conn.execute("SELECT id FROM users WHERE name=?", (author,)).fetchone()
+        aid = row["id"] if row else conn.execute("INSERT INTO users (name) VALUES (?)", (author,)).lastrowid
+        sid = conn.execute(
+            """INSERT INTO sessions (author_id,agent_app,capture_mode,repo,status,trigger,lifecycle)
+               VALUES (?,?,'ci',?,'received','commit','closed')""", (aid, "ci", key)).lastrowid
+        for c in commits:
+            sha = c.get("sha") or c.get("id")
+            if not sha:
+                continue
+            conn.execute(
+                "INSERT OR IGNORE INTO session_commits (session_id,commit_sha,repo,bind_strength) VALUES (?,?,?,?)",
+                (sid, sha, key, c.get("strength") or "strong"))
+            bound += 1
+        result = verify_mod.verify_repo(conn, key)
+    return {"ok": True, "project": key, "bound": bound, "verify": result}
+
+
+@app.post("/api/projects/verify")
+def verify_project(payload: dict) -> dict:
+    key = normalize_remote(payload.get("repo") or payload.get("remote"))
+    if not key:
+        raise HTTPException(400, "需要可识别的项目（git remote）")
+    with connect() as conn:
+        return verify_mod.verify_repo(conn, key)
+
+
+@app.post("/api/admin/scan")
+def admin_scan() -> dict:
+    """生命周期巡检：归档僵尸 stale、关闭超时 disputes。"""
+    with connect() as conn:
+        return lifecycle_mod.run(conn)
+
+
 @app.post("/api/sessions/{session_id}/summarize")
 def summarize(session_id: int, payload: dict, request: Request) -> dict:
     """总结：把会话文件蒸馏成 preview（不入库）。需要已设置 git 路径。
@@ -426,45 +490,11 @@ def withdraw(session_id: int, payload: dict | None = None) -> dict:
 
 
 @app.get("/api/context")
-def context(files: str | None = None, limit: int | None = None) -> dict:
-    """注入预览（D15）：pinned 全给 + 按 score 取预算内条目 + 其余给目录。"""
-    want = {f.lower() for f in (files or "").split(",") if f.strip()}
+def context(files: str | None = None, limit: int | None = None, repo: str | None = None) -> dict:
+    """注入预览（D15）。MCP 的 memory_load_context 走同一套逻辑。"""
     with connect() as conn:
-        rows = conn.execute("SELECT * FROM claims WHERE state='active'").fetchall()
-    # 注入侧按 blast 档位过滤（MEMORY_BLAST_INJECT）
-    rows = [r for r in rows if blast_key(r["blast_radius"]) in BLAST_INJECT_ALLOW]
-
-    def score(r) -> float:
-        ref = loads(r["code_ref"]) or {}
-        f = (ref.get("file") or "").lower()
-        rel = 10 if f and f in want else (3 if f and any(f.startswith(w.rsplit('/', 1)[0] + '/') for w in want) else 1)
-        conf = {"强": 1.0, "弱": 0.5, "未验证": 0.3}.get(r["verify_strength"], 0.3)
-        return rel * conf * 1.0
-
-    ordered = sorted(rows, key=lambda r: (-(r["pinned"] or 0), -score(r)))
-    pinned = [r for r in ordered if r["pinned"]]
-    rest = [r for r in ordered if not r["pinned"]]
-
-    picked, used = [], 0
-    cap = limit or CTX_MAX_CLAIMS
-    for r in rest:
-        cost = max(1, len(r["value"]) // 4)  # 粗估 token
-        if len(picked) >= cap or used + cost > CTX_TOKEN_BUDGET:
-            break
-        picked.append(r)
-        used += cost
-
-    def brief(r):
-        return {"id": r["id"], "subject": r["subject"], "predicate": r["predicate"],
-                "summary": r["value"][:60], "verify_strength": r["verify_strength"],
-                "scope": r["scope"], "kind": r["kind"]}
-
-    return {
-        "pinned": [brief(r) for r in pinned],
-        "context": [brief(r) for r in picked],
-        "catalog": [brief(r) for r in ordered[len(pinned) + len(picked): len(pinned) + len(picked) + CATALOG_MAX]],
-        "budget": {"max_claims": cap, "used_claims": len(picked), "max_tokens": CTX_TOKEN_BUDGET, "est_tokens": used},
-    }
+        return build_context(conn, files=[f for f in (files or "").split(",") if f.strip()],
+                             limit=limit, repo=normalize_remote(repo) if repo else None)
 
 
 @app.get("/", response_class=HTMLResponse)

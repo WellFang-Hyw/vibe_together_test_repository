@@ -57,6 +57,10 @@ def _blast_set(env_key: str, default: str) -> set[str]:
 BLAST_PUBLISH_ALLOW = _blast_set("MEMORY_BLAST_PUBLISH", "high,low")
 BLAST_INJECT_ALLOW = _blast_set("MEMORY_BLAST_INJECT", "high,low")
 
+# 生命周期参数（D14）
+ARCHIVE_STALE_THRESHOLD = int(os.environ.get("MEMORY_ARCHIVE_STALE", "2"))
+DISPUTE_TIMEOUT_DAYS = int(os.environ.get("MEMORY_DISPUTE_DAYS", "7"))
+
 
 def blast_key(value: str | None) -> str:
     """把模型给的 高/低 归一成 high/low。缺省按 low 处理（保守：先不占预算）。"""

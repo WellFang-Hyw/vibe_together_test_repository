@@ -51,6 +51,72 @@ node tools/ingest.mjs --dir tests/fixtures/sessions --author alice
 node tools/ingest.mjs --file "%USERPROFILE%\.dsh\sessions\<workspace>\<session>\session.v4.jsonl.zstd" --author alice
 ```
 
+## MCP server（agent 读侧）
+
+```bash
+python -m app.mcp_server          # stdio，newline-delimited JSON-RPC
+```
+
+客户端配置（Claude Code / Cursor 等，指向这条命令即可）：
+
+```json
+{
+  "mcpServers": {
+    "project-memory": {
+      "command": "python",
+      "args": ["-m", "app.mcp_server"],
+      "cwd": "D:\\path\\to\\memory-hub",
+      "env": { "MEMORY_DB": "var/memory.db" }
+    }
+  }
+}
+```
+
+工具：
+
+| tool | 用途 |
+|---|---|
+| `memory_load_context` | 开工加载：pinned 红线 + 高相关正文 + 其余目录 |
+| `memory_search` | 关键词检索 |
+| `memory_get` | 按 id 展开全文（含 scope / 验证强度 / 影响面） |
+| `memory_report` | 上报一条：**必须带 repo**，无归属直接拒绝 |
+| `memory_task_list` | 进度视图 |
+| `memory_handoff` | 交接包 |
+
+## 其余接口
+
+| 接口 | 用途 |
+|---|---|
+| `GET /api/context?files=&repo=` | 注入预算预览（与 MCP 同一套逻辑） |
+| `GET /api/export?repo=` | 导出 agent 中立 `AGENTS.md` 片段（D4） |
+| `POST /api/hooks/commit` | 提交触发：记录 commit 绑定 + 触发 code_ref 重校验 |
+| `POST /api/projects/verify` | 回源码校验，不存在的 code_ref 标 stale（D3） |
+| `POST /api/admin/scan` | 生命周期巡检：归档僵尸 stale、关闭超时 disputes（D14） |
+| `GET /api/metrics` | 撤回率 / 门禁拦截率 / 空输出率 / 表述极性 / 覆盖率 |
+| `GET /console` | 会话控制台：设置 git 路径 + 两个实体按钮 |
+
+## 里程碑完成情况
+
+| 阶段 | 内容 | 状态 |
+|---|---|---|
+| M0 | 蒸馏链路 + 质量验证 | ✅ 链路通，质量见报告 |
+| M0.5 | 归并（入库对条 + 库内收敛） | ✅ 76 → 46 |
+| M0.6 | 爆炸半径参数化过滤 | ✅ |
+| — | 项目身份改远端仓（D18） | ✅ |
+| — | 隐私红线：无归属会话不收集（D19） | ✅ |
+| — | 会话控制台：总结 / 上传 + git 路径 | ✅ |
+| M1 | MCP 检索与注入 + 导出包 | ✅ |
+| M2 | 客户端自动触发（watcher / 软关闭 / heartbeat） | ⬜ 未做（控制台是手动版） |
+| M3 | CI 触发 + code_ref 校验 + stale | 🟡 接口与校验已做；CI 侧脚本未接 |
+| M4 | 生命周期 + 度量 | 🟡 扫描与指标已做；task 推导未做 |
+
+## 尚未完成
+
+- **客户端自动触发**：M2 的增量上报 / 空闲软关闭 / heartbeat 对账只有设计，没实现
+- **task 状态自动推导**：`task_derive` 未写
+- **注入命中率**：需要读取侧埋点
+- **上线前必须**：首次显式授权页、原文留存期、会话内隐私内容边界（D19 遗留）
+
 ## 切换到真实 DeepSeek
 
 ```bash

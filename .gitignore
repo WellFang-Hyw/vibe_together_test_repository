@@ -33,3 +33,6 @@ _*.mjs
 _demorepo/
 _dsrcdocs/
 _*.mjs.orig
+
+# ±æµÿ¡Ÿ ±
+_*.jsonl

@@ -187,6 +187,108 @@ def test_blast_filter_keeps_data_but_marks_filtered(tmp_path, monkeypatch):
     assert rows["B"]["blast_radius"] == "low"
 
 
+def _seed(tmp_path, repo="github.com/o/r"):
+    import sqlite3
+    from app.db import init_db
+    db = tmp_path / "t.db"
+    init_db(db)
+    conn = sqlite3.connect(db)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("INSERT INTO users (id,name) VALUES (1,'u')")
+    for s, p, v, kind, blast in [
+        ("构建", "命令", "pnpm -w build", "fact", "high"),
+        ("部署", "注意事项", "改完必须 reload", "decision", "high"),
+        ("order 模块", "是否拆分", "团队有分歧", "open", "low"),
+    ]:
+        conn.execute(
+            "INSERT INTO claims (repo,subject,predicate,value,kind,scope,verify_strength,blast_radius,state)"
+            " VALUES (?,?,?,?,?,'全环境','弱',?,'active')", (repo, s, p, v, kind, blast))
+    conn.commit()
+    return conn
+
+
+def test_build_context_respects_budget(tmp_path):
+    from app.retrieval.context import build_context
+    conn = _seed(tmp_path)
+    ctx = build_context(conn, files=[], limit=2)
+    assert len(ctx["context"]) <= 2
+    assert ctx["budget"]["used_claims"] == len(ctx["context"])
+
+
+def test_export_markdown_contains_sections(tmp_path):
+    from app.export import export_markdown
+    conn = _seed(tmp_path)
+    md = export_markdown(conn, "github.com/o/r")
+    assert "项目记忆" in md and "事实" in md and "决策" in md
+    assert "pnpm -w build" in md
+    assert "适用条件" in md
+
+
+def test_verify_marks_missing_file_stale(tmp_path):
+    from app.db import connect
+    from app.pipeline.verify import verify_repo
+    conn = _seed(tmp_path)
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    conn.execute("INSERT INTO sessions (author_id,agent_app,capture_mode,repo,git_path,status) "
+                 "VALUES (1,'dsh','plugin','github.com/o/r',?,'published')", (str(checkout),))
+    conn.execute("UPDATE claims SET code_ref=? WHERE subject='构建'",
+                 ('{"file": "src/a.ts"}',))
+    conn.commit()
+    r = verify_repo(conn, "github.com/o/r")
+    assert r["skipped"] is False
+    assert r["stale"] == 1
+    row = conn.execute("SELECT state, stale_count FROM claims WHERE subject='构建'").fetchone()
+    assert row["state"] == "stale" and row["stale_count"] == 1
+
+
+def test_lifecycle_archives_repeatedly_stale(tmp_path, monkeypatch):
+    from app.pipeline import lifecycle
+    conn = _seed(tmp_path)
+    conn.execute("UPDATE claims SET state='stale', stale_count=5 WHERE subject='构建'")
+    conn.commit()
+    res = lifecycle.run(conn)
+    assert res["archived"] >= 1
+    assert conn.execute("SELECT state FROM claims WHERE subject='构建'").fetchone()["state"] == "archived"
+
+
+def test_metrics_computes_rates(tmp_path):
+    from app.metrics import compute
+    conn = _seed(tmp_path)
+    conn.execute("INSERT INTO sessions (author_id,agent_app,capture_mode,status) VALUES (1,'dsh','plugin','published')")
+    conn.execute("INSERT INTO sessions (author_id,agent_app,capture_mode,status) VALUES (1,'dsh','plugin','gated_out')")
+    conn.commit()
+    m = compute(conn)
+    assert m["claims"]["total"] == 3
+    assert m["claims"]["active"] == 3
+    assert m["rates"]["门禁拦截率"] == 0.5
+    assert m["rates"]["失败类表述占比"] is not None
+
+
+def test_mcp_initialize_and_tools_list(tmp_path, monkeypatch):
+    from app import db as dbmod
+    db = tmp_path / "t.db"
+    dbmod.init_db(db)
+    monkeypatch.setattr("app.mcp_server.connect", lambda *a, **k: dbmod.connect(db))
+    from app.mcp_server import handle
+    init = handle({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+    assert init["result"]["serverInfo"]["name"] == "memory-hub"
+    tools = handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+    names = [t["name"] for t in tools["result"]["tools"]]
+    assert "memory_load_context" in names and "memory_report" in names
+
+
+def test_mcp_report_rejects_without_repo(tmp_path, monkeypatch):
+    from app import db as dbmod
+    db = tmp_path / "t.db"
+    dbmod.init_db(db)
+    monkeypatch.setattr("app.mcp_server.connect", lambda *a, **k: dbmod.connect(db))
+    from app.mcp_server import call_tool
+    out = call_tool("memory_report", {"subject": "x", "predicate": "y", "value": "z"})
+    assert "拒绝上报" in out["content"][0]["text"]
+
+
 def test_normalize_remote_variants():
     from app.project import normalize_remote, project_name
     assert normalize_remote("git@github.com:Owner/Repo.git") == "github.com/owner/repo"
