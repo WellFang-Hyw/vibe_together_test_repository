@@ -78,7 +78,7 @@ function toEvents(recs) {
   return { header, events };
 }
 
-async function post(file) {
+async function post(file, dumpPath) {
   const recs = readRecords(file);
   const { header, events } = toEvents(recs);
   if (!events.length) { console.log(`skip (no events): ${path.basename(file)}`); return null; }
@@ -92,25 +92,34 @@ async function post(file) {
     trigger: 'manual',
     events,
   };
+  if (dumpPath) {
+    fs.writeFileSync(dumpPath, JSON.stringify(body, null, 2));
+    console.log(`dumped -> ${dumpPath} (${events.length} events)`);
+  }
   const res = await fetch(`${URL_BASE}/api/sessions`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
   });
   const out = await res.json();
-  const tag = out.gated_out ? 'GATED_OUT' : 'published';
-  console.log(`${path.basename(file).padEnd(34)} ${tag.padEnd(10)} claims=${(out.claims || []).length} ` +
+  const n = (out.claims || []).length;
+  const tag = out.gated_out ? 'GATED_OUT'
+    : (out.errors && out.errors.length) ? 'ERROR'
+    : n > 0 ? 'published' : 'EMPTY';
+  console.log(`${path.basename(file).padEnd(34)} ${tag.padEnd(10)} claims=${n} ` +
               `read=${out.anchors?.files_read ?? 0} write=${out.anchors?.files_written ?? 0} ` +
               `cmds=${out.anchors?.commands ?? 0}` + (out.reason ? ` (${out.reason})` : ''));
+  for (const e of out.errors || []) console.log(`    ! ${e}`);
   for (const c of out.claims || []) console.log(`    - [${c.action}] ${c.subject} / ${c.predicate} -> ${c.verify_strength}`);
   return out;
 }
 
 const file = arg('file');
 const dir = arg('dir');
+const dump = arg('dump');
 const targets = file ? [file]
   : dir ? fs.readdirSync(dir).filter(f => f.endsWith('.zstd')).map(f => path.join(dir, f))
   : [];
 if (!targets.length) { console.error('需要 --file 或 --dir'); process.exit(1); }
 
-for (const f of targets) await post(f);
+for (const f of targets) await post(f, dump && targets.length === 1 ? dump : null);

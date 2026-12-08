@@ -66,7 +66,8 @@ def test_verify_strength_rules():
 def test_stub_extractor_parses_markers():
     events = [{"type": "message", "role": "assistant",
                "text": "说明\n[claim] fact | 构建 | 命令 | pnpm -w build | 全环境 | verified"}]
-    claims = extract_claims(events, provider="stub")
+    claims, errors = extract_claims(events, provider="stub")
+    assert errors == []
     assert len(claims) == 1
     c = claims[0]
     assert (c["kind"], c["subject"], c["predicate"]) == ("fact", "构建", "命令")
@@ -75,7 +76,8 @@ def test_stub_extractor_parses_markers():
 
 def test_stub_extractor_returns_nothing_without_marker():
     events = [{"type": "message", "role": "assistant", "text": "Three.js 是一个 WebGL 库。"}]
-    assert extract_claims(events, provider="stub") == []
+    claims, errors = extract_claims(events, provider="stub")
+    assert claims == [] and errors == []
 
 
 def test_segments_split_on_size():

@@ -110,9 +110,14 @@ def ingest(payload: dict) -> dict:
                     "anchors": _anchor_counts(anchors), "claims": []}
 
         # 4) 蒸馏 + 发布
-        claims = extract_claims(cleaned)
-        results = publish_mod.publish_claims(sid, author_id, claims, anchors, conn=conn)
-        conn.execute("UPDATE sessions SET status='published', distilled_at=datetime('now') WHERE id=?", (sid,))
+        claims, errors = extract_claims(cleaned)
+        results = publish_mod.publish_claims(sid, author_id, claims, anchors, conn=conn) if claims else []
+        # 三态要分清：模型没抽到 / 调用失败 / 正常入库
+        status = "published" if claims else ("received" if errors else "discarded")
+        conn.execute(
+            "UPDATE sessions SET status=?, distilled_at=datetime('now'), error=? WHERE id=?",
+            (status, ("; ".join(errors)[:1000] or None), sid),
+        )
 
     return {
         "session_id": sid,
@@ -126,6 +131,7 @@ def ingest(payload: dict) -> dict:
             "test_setups": len(anchors["test_setups"]),
         },
         "claims": results,
+        "errors": errors,
     }
 
 

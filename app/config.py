@@ -35,4 +35,7 @@ CTX_TOKEN_BUDGET = int(os.environ.get("MEMORY_CTX_TOKENS", "1500"))
 CTX_MAX_CLAIMS = int(os.environ.get("MEMORY_CTX_CLAIMS", "20"))
 CATALOG_MAX = 40
 
+# 蒸馏产出上限（每段）。实测放开到 15 条/段时，单个真实会话能吐 179 条，噪音比不可接受
+MAX_CLAIMS_PER_SEGMENT = int(os.environ.get("MEMORY_MAX_CLAIMS_PER_SEG", "6"))
+
 TEST_CMD_PATTERNS = ("pytest", "npm test", "pnpm test", "go test", "cargo test", "curl", "npm run build", "pnpm")

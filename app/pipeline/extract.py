@@ -8,10 +8,13 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 
-from ..config import DEEPSEEK_API_KEY, DEEPSEEK_BASE_URL, DEEPSEEK_MODEL, LLM_PROVIDER
+from ..config import (DEEPSEEK_API_KEY, DEEPSEEK_BASE_URL, DEEPSEEK_MODEL, LLM_PROVIDER,
+                      MAX_CLAIMS_PER_SEGMENT)
 
+log = logging.getLogger("memory.extract")
 CLAIM_KINDS = {"fact", "decision", "open"}
 _MARK = re.compile(r"\[claim\]\s*(?P<body>.+?)\s*$", re.M)
 
@@ -81,7 +84,14 @@ PROMPT = """你在从一次开发会话中抽取可复用的项目知识。只�
    没被验证过就填 verified=false。
 4. kind 三选一：fact（可验证事实）/ decision（当时的取舍与理由）/ open（多个合理判断并存）。
 5. 不要为「看起来完整」而补全。没提到的就是没提到。
-6. 如果没有关于本项目的、可复用的结论，返回空数组 []。
+6. 构建/运行/发布命令、环境与部署约定、接口行为与契约、踩过的坑：
+   只有在「非显然」时才抽（有额外参数、有顺序要求、有已知失败点）。
+   看代码就能一眼看出来的，不要抽。
+7. 同一个 subject 只保留信息量最大的一条，不要为不同措辞重复出条目。
+8. 结论可以来自助手叙述，也可以来自工具调用与结果。判断标准是「下一个接手的 Agent
+   不知道这条会不会吃亏」。
+9. 最多输出 6 条。宁可只给 3 条真正有用的，也不要凑满。
+10. 如果没有关于本项目的、可复用的结论，返回空数组 []。
 
 输出每项的字段：
 {"kind","subject","predicate","value","scope","verified","code_ref"}
@@ -131,14 +141,37 @@ def _deepseek(seg: list[dict]) -> list[dict]:
     return out
 
 
-def extract_claims(events: list[dict], provider: str | None = None) -> list[dict]:
+def extract_claims(events: list[dict], provider: str | None = None) -> tuple[list[dict], list[str]]:
+    """返回 (claims, errors)。错误必须暴露出去，不能静默吞掉——否则「模型没抽到」和
+    「调用失败」长得一模一样，会拿错误的结论做质量判断。
+    """
     provider = provider or LLM_PROVIDER
     fn = _deepseek if provider == "deepseek" else _stub
     claims: list[dict] = []
-    for seg in _segments(events):
+    errors: list[str] = []
+    segs = _segments(events)
+    for i, seg in enumerate(segs):
         try:
-            claims.extend(fn(seg))
-        except Exception as e:  # 单段失败不影响其他段
-            claims.append({"_error": str(e)})
-    # 每批上限 15 条（§5.5），保留前 15 条，避免一次吐一堆低质噪音
-    return [c for c in claims if "_error" not in c][:15]
+            # 空结果重试一次：temperature=0.1 下模型仍会偶发返回 []，
+            # 同一段内容两次结果不一致，属于抽取稳定性问题，不是「真的没有」。
+            res = fn(seg)
+            if not res and provider != "stub":
+                res = fn(seg)
+            # 每段最多 15 条（§5.5）。注意是「每段」，不是全局——全局截断会让长会话
+            # 只保留开头几段的结果，后面全丢。
+            claims.extend(res[:MAX_CLAIMS_PER_SEGMENT])
+        except Exception as e:
+            msg = f"segment {i}: {type(e).__name__}: {e}"
+            log.warning("distill failed %s", msg)
+            errors.append(msg)
+
+    # 同段内重复的 subject+predicate 只留第一条（跨段归并由 D14 的 merge 负责，尚未实现）
+    seen: set[tuple[str, str]] = set()
+    out: list[dict] = []
+    for c in claims:
+        key = ((c.get("subject") or "").strip(), (c.get("predicate") or "").strip())
+        if not key[0] or not key[1] or key in seen:
+            continue
+        seen.add(key)
+        out.append(c)
+    return out, errors
