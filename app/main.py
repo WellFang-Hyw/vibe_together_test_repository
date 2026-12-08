@@ -10,7 +10,8 @@ from fastapi.templating import Jinja2Templates
 from starlette.requests import Request
 
 from .db import connect, dumps, init_db, loads
-from .config import CATALOG_MAX, CTX_MAX_CLAIMS, CTX_TOKEN_BUDGET
+from .config import (BLAST_INJECT_ALLOW, BLAST_PUBLISH_ALLOW, CATALOG_MAX, CTX_MAX_CLAIMS,
+                     CTX_TOKEN_BUDGET, blast_key)
 from .pipeline import anchor as anchor_mod
 from .pipeline import gate as gate_mod
 from .pipeline import merge as merge_mod
@@ -195,6 +196,8 @@ def context(files: str | None = None, limit: int | None = None) -> dict:
     want = {f.lower() for f in (files or "").split(",") if f.strip()}
     with connect() as conn:
         rows = conn.execute("SELECT * FROM claims WHERE state='active'").fetchall()
+    # 注入侧按 blast 档位过滤（MEMORY_BLAST_INJECT）
+    rows = [r for r in rows if blast_key(r["blast_radius"]) in BLAST_INJECT_ALLOW]
 
     def score(r) -> float:
         ref = loads(r["code_ref"]) or {}
@@ -237,6 +240,7 @@ def index(request: Request):
         stats = {
             "claims": conn.execute("SELECT COUNT(*) c FROM claims").fetchone()["c"],
             "active": conn.execute("SELECT COUNT(*) c FROM claims WHERE state='active'").fetchone()["c"],
+            "filtered": conn.execute("SELECT COUNT(*) c FROM claims WHERE state='filtered'").fetchone()["c"],
             "sessions": conn.execute("SELECT COUNT(*) c FROM sessions").fetchone()["c"],
             "gated": conn.execute("SELECT COUNT(*) c FROM sessions WHERE status='gated_out'").fetchone()["c"],
         }
@@ -244,4 +248,6 @@ def index(request: Request):
         "claims": [dict(r) for r in claims],
         "sessions": [dict(r) for r in sessions],
         "stats": stats,
+        "blast_publish": ",".join(sorted(BLAST_PUBLISH_ALLOW)),
+        "blast_inject": ",".join(sorted(BLAST_INJECT_ALLOW)),
     })

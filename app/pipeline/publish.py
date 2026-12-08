@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from ..db import connect, dumps
+from ..config import BLAST_PUBLISH_ALLOW, blast_key
 
 
 def calc_verify_strength(scope: str, has_verification: bool, has_code_ref: bool,
@@ -41,8 +42,10 @@ def publish_claims(session_id: int, author_id: int, claims: list[dict],
             kind = c.get("kind") if c.get("kind") in {"fact", "decision", "open"} else "fact"
             scope = (c.get("scope") or "没想过").strip()
             code_ref = c.get("code_ref")
+            blast = blast_key(c.get("blast_radius"))
             is_ver = bool(c.get("verified")) and test_run
             strength = calc_verify_strength(scope, is_ver, bool(code_ref))
+            publish_ok = blast in BLAST_PUBLISH_ALLOW
 
             # 先看归并决策；没有再退回精确 key 匹配
             decision = decisions[idx] if idx < len(decisions) else {"op": "new"}
@@ -59,16 +62,18 @@ def publish_claims(session_id: int, author_id: int, claims: list[dict],
                 ).fetchone()
 
             if row is None:
+                state = "active" if publish_ok else "filtered"
                 cur = conn.execute(
-                    """INSERT INTO claims (subject,predicate,value,kind,scope,verify_strength,code_ref,state)
-                       VALUES (?,?,?,?,?,?,?,'active')""",
-                    (subject, predicate, value, kind, scope, strength, dumps(code_ref)),
+                    """INSERT INTO claims (subject,predicate,value,kind,scope,verify_strength,code_ref,blast_radius,state)
+                       VALUES (?,?,?,?,?,?,?,?,?)""",
+                    (subject, predicate, value, kind, scope, strength, dumps(code_ref), blast, state),
                 )
-                claim_id, action, rev = cur.lastrowid, "created", 1
+                claim_id, action, rev = cur.lastrowid, ("created" if publish_ok else "filtered"), 1
                 conn.execute(
                     """INSERT INTO claim_revisions (claim_id,rev,prev_value,new_value,new_state,by_session,why)
                        VALUES (?,?,?,?,?,?,?)""",
-                    (claim_id, 1, None, value, "active", session_id, "首次入库"),
+                    (claim_id, 1, None, value, state, session_id,
+                     "首次入库" if publish_ok else f"首次入库但影响面={blast}被过滤，未激活"),
                 )
             elif row["value"].strip() == value:
                 claim_id, action, rev = row["id"], "unchanged", row["current_rev"]
@@ -80,10 +85,10 @@ def publish_claims(session_id: int, author_id: int, claims: list[dict],
                 new_value = value if len(value) >= len(row["value"] or "") else row["value"]
                 conn.execute(
                     """UPDATE claims
-                       SET value=?, kind=?, scope=?, verify_strength=?, code_ref=?,
+                       SET value=?, kind=?, scope=?, verify_strength=?, code_ref=?, blast_radius=?,
                            current_rev=?, updated_at=datetime('now')
                        WHERE id=?""",
-                    (new_value, kind, scope, strength, dumps(code_ref), rev, claim_id),
+                    (new_value, kind, scope, strength, dumps(code_ref), blast, rev, claim_id),
                 )
                 if merged:
                     action = "merged"
@@ -104,7 +109,8 @@ def publish_claims(session_id: int, author_id: int, claims: list[dict],
                 (claim_id, session_id, f"rev{rev}", 1 if is_ver else 0),
             )
             results.append({"claim_id": claim_id, "action": action, "subject": subject,
-                            "predicate": predicate, "verify_strength": strength})
+                            "predicate": predicate, "verify_strength": strength,
+                            "blast_radius": blast})
         return results
     finally:
         if own:

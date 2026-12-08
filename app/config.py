@@ -38,4 +38,30 @@ CATALOG_MAX = 40
 # 蒸馏产出上限（每段）。实测放开到 15 条/段时，单个真实会话能吐 179 条，噪音比不可接受
 MAX_CLAIMS_PER_SEGMENT = int(os.environ.get("MEMORY_MAX_CLAIMS_PER_SEG", "6"))
 
+# ── 爆炸半径过滤（D6）────────────────────────────────────────────
+# 两个独立开关，各自接受逗号分隔：high,low（也认 高/低）
+#   MEMORY_BLAST_PUBLISH：允许入库并作为 active 的档位
+#   MEMORY_BLAST_INJECT ：允许进入 agent 上下文 / 页面展示的档位
+# 不在 PUBLISH 里的条目仍然会落库，只是 state='filtered'——不丢数据，改参数可再启用。
+_ALIAS = {"高": "high", "high": "high", "低": "low", "low": "low", "*": "*", "all": "*"}
+
+
+def _blast_set(env_key: str, default: str) -> set[str]:
+    raw = os.environ.get(env_key, default)
+    out = {_ALIAS.get(x.strip().lower(), _ALIAS.get(x.strip(), "low")) for x in raw.split(",") if x.strip()}
+    if "*" in out:
+        return {"high", "low"}
+    return out or {"high", "low"}
+
+
+BLAST_PUBLISH_ALLOW = _blast_set("MEMORY_BLAST_PUBLISH", "high,low")
+BLAST_INJECT_ALLOW = _blast_set("MEMORY_BLAST_INJECT", "high,low")
+
+
+def blast_key(value: str | None) -> str:
+    """把模型给的 高/低 归一成 high/low。缺省按 low 处理（保守：先不占预算）。"""
+    if not value:
+        return "low"
+    return _ALIAS.get(str(value).strip().lower(), _ALIAS.get(str(value).strip(), "low"))
+
 TEST_CMD_PATTERNS = ("pytest", "npm test", "pnpm test", "go test", "cargo test", "curl", "npm run build", "pnpm")

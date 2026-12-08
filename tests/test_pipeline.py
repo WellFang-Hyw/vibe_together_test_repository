@@ -147,3 +147,40 @@ def test_publish_merge_keeps_single_row(tmp_path):
     assert row["current_rev"] == 2
     # 归并保留信息量更大的那条
     assert row["value"].startswith("双触发源：收尾 + 提交")
+
+
+def test_blast_key_normalises_chinese():
+    from app.config import blast_key
+    assert blast_key("高") == "high"
+    assert blast_key("high") == "high"
+    assert blast_key("低") == "low"
+    assert blast_key(None) == "low"
+
+
+def test_blast_filter_keeps_data_but_marks_filtered(tmp_path, monkeypatch):
+    """不在 PUBLISH 允许集里的条目仍要落库，只是 state='filtered'——不丢数据。"""
+    from app.db import init_db, connect
+    from app.pipeline import publish
+
+    monkeypatch.setattr(publish, "BLAST_PUBLISH_ALLOW", {"high"})
+    db = tmp_path / "t.db"
+    init_db(db)
+    anchors = {"files_read": [], "files_written": [], "commands": [], "test_setups": []}
+    with connect(db) as conn:
+        conn.execute("INSERT INTO users (id,name) VALUES (1,'u')")
+        sid = conn.execute(
+            "INSERT INTO sessions (author_id,agent_app,capture_mode,status) VALUES (1,'dsh','plugin','received')"
+        ).lastrowid
+        claims = [
+            {"kind": "fact", "subject": "A", "predicate": "p", "value": "高影响面",
+             "scope": "全环境", "verified": False, "blast_radius": "high"},
+            {"kind": "fact", "subject": "B", "predicate": "p", "value": "低影响面",
+             "scope": "全环境", "verified": False, "blast_radius": "低"},
+        ]
+        res = publish.publish_claims(sid, 1, claims, anchors, conn=conn)
+        rows = {r["subject"]: r for r in conn.execute("SELECT * FROM claims")}
+    assert res[0]["action"] == "created"
+    assert res[1]["action"] == "filtered"
+    assert rows["A"]["state"] == "active"
+    assert rows["B"]["state"] == "filtered"
+    assert rows["B"]["blast_radius"] == "low"

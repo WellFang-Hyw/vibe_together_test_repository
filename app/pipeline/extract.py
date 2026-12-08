@@ -71,6 +71,7 @@ def _stub(seg: list[dict]) -> list[dict]:
                 "kind": kind, "subject": subject, "predicate": predicate,
                 "value": value, "scope": scope, "verified": verified,
                 "code_ref": None,
+                "blast_radius": parts[6] if len(parts) > 6 and parts[6] else "low",
             })
     return claims
 
@@ -92,9 +93,13 @@ PROMPT = """你在从一次开发会话中抽取可复用的项目知识。只�
    不知道这条会不会吃亏」。
 9. 最多输出 6 条。宁可只给 3 条真正有用的，也不要凑满。
 10. 如果没有关于本项目的、可复用的结论，返回空数组 []。
+11. blast_radius（影响面）二选一：
+    high = 别人按它做会静默出错（接口契约、数据格式、构建/发布命令、危险动作、密钥红线）；
+    low  = 只有开发者本人用，或代码里本来就能读到。
+    拿不准填 low。
 
 输出每项的字段：
-{"kind","subject","predicate","value","scope","verified","code_ref"}
+{"kind","subject","predicate","value","scope","verified","code_ref","blast_radius"}
 code_ref 形如 {"file":"相对路径","symbol":"可选"}，没有就给 null。
 
 --- 会话片段 ---
@@ -137,6 +142,7 @@ def _deepseek(seg: list[dict]) -> list[dict]:
             "scope": str(c.get("scope") or "没想过")[:200],
             "verified": bool(c.get("verified")),
             "code_ref": c.get("code_ref") or None,
+            "blast_radius": str(c.get("blast_radius") or "low"),
         })
     return out
 
