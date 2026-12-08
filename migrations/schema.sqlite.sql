@@ -90,6 +90,7 @@ CREATE TABLE IF NOT EXISTS claims (
   code_ref        TEXT,
   api_ref         TEXT,
   commit_sha      TEXT,
+  bind_type       TEXT NOT NULL DEFAULT 'commit',
   state           TEXT NOT NULL DEFAULT 'active',
   superseded_by   INTEGER REFERENCES claims(id),
   dispute_deadline TEXT,

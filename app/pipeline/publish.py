@@ -77,10 +77,11 @@ def publish_claims(session_id: int, author_id: int, claims: list[dict],
             if row is None:
                 state = "preview" if preview else ("active" if publish_ok else "filtered")
                 cur = conn.execute(
-                    """INSERT INTO claims (repo,subject,predicate,value,kind,scope,verify_strength,code_ref,blast_radius,state,commit_sha)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                    """INSERT INTO claims (repo,subject,predicate,value,kind,scope,verify_strength,code_ref,blast_radius,state,commit_sha,bind_type)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (repo, subject, predicate, value, kind, scope, strength,
-                     dumps(code_ref), blast, state, commit_sha),
+                     dumps(code_ref), blast, state, commit_sha,
+                     "commit" if commit_sha else "main_default"),
                 )
                 claim_id = cur.lastrowid
                 action = {"preview": "previewed", "active": "created"}.get(state, "filtered")
@@ -97,7 +98,10 @@ def publish_claims(session_id: int, author_id: int, claims: list[dict],
                 # 值没变也补上新的 commit 绑定（多一次会话确认同一结论，是有价值的）
                 conn.execute(
                     "UPDATE claims SET commit_sha=COALESCE(?, commit_sha), "
-                    "repo=COALESCE(repo, ?) WHERE id=?", (commit_sha, repo, claim_id))
+                    "repo=COALESCE(repo, ?), "
+                    "bind_type=CASE WHEN ? IS NOT NULL OR commit_sha IS NOT NULL "
+                    "THEN 'commit' ELSE bind_type END WHERE id=?",
+                    (commit_sha, repo, commit_sha, claim_id))
             else:
                 claim_id, action, rev = row["id"], "updated", row["current_rev"] + 1
                 merged = decision.get("op") == "merge"
@@ -107,10 +111,12 @@ def publish_claims(session_id: int, author_id: int, claims: list[dict],
                     """UPDATE claims
                        SET value=?, kind=?, scope=?, verify_strength=?, code_ref=?, blast_radius=?,
                            repo=COALESCE(repo, ?), commit_sha=COALESCE(?, commit_sha),
+                           bind_type=CASE WHEN ? IS NOT NULL OR commit_sha IS NOT NULL
+                                          THEN 'commit' ELSE bind_type END,
                            current_rev=?, updated_at=datetime('now')
                        WHERE id=?""",
                     (new_value, kind, scope, strength, dumps(code_ref), blast, repo,
-                     commit_sha, rev, claim_id),
+                     commit_sha, commit_sha, rev, claim_id),
                 )
                 if merged:
                     action = "merged"

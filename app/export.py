@@ -44,7 +44,8 @@ def export_markdown(conn, repo: str, limit: int = 60) -> str:
             where = f"（`{ref.get('file')}`）" if ref.get("file") else ""
             lines.append(f"- **{r['subject']} / {r['predicate']}**{where}")
             lines.append(f"  {r['value']}")
-            lines.append(f"  <sub>适用条件：{r['scope']} · 验证：{r['verify_strength']} · 影响面：{r['blast_radius']}</sub>")
+            lines.append(f"  <sub>适用条件：{r['scope']} · 验证：{r['verify_strength']} · 影响面：{r['blast_radius']}"
+                         f"{' · 主干默认（无 commit 证据）' if r['bind_type'] == 'main_default' else ''}</sub>")
         lines.append("")
 
     host = project_host(repo)

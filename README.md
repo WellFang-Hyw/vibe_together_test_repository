@@ -60,7 +60,7 @@ node tools/ingest.mjs --file <session> --author alice            # 自动判定
 node tools/ingest.mjs --file <session> --author alice --base origin/main   # 显式指定主干
 ```
 
-零改动的排查类会话不受此限（不涉及未合并分支），`commit_sha` 记空。
+零改动的排查类会话不受此限（不涉及未合并分支），但会显式标成 **`main_default`**——零改动、默认归主干、没有 commit 背书。被某个已合并的 commit 再次确认后自动升级为 `commit`。
 
 ## MCP server（agent 读侧）
 

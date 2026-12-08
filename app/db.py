@@ -41,6 +41,8 @@ def _migrate(conn) -> None:
     ccols = {r[1] for r in conn.execute("PRAGMA table_info(claims)")}
     if "commit_sha" not in ccols:
         conn.execute("ALTER TABLE claims ADD COLUMN commit_sha TEXT")
+    if "bind_type" not in ccols:
+        conn.execute("ALTER TABLE claims ADD COLUMN bind_type TEXT NOT NULL DEFAULT 'commit'")
 
 
 @contextmanager

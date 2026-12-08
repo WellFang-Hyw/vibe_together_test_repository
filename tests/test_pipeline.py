@@ -370,8 +370,31 @@ def test_publish_stores_commit_sha(tmp_path):
              "scope": "全环境", "verified": False, "blast_radius": "high"}
     publish.publish_claims(1, 1, [claim], anchors, conn=conn, repo="github.com/o/r",
                            commit_sha="deadbeef")
-    row = conn.execute("SELECT commit_sha FROM claims WHERE subject='构建'").fetchone()
+    row = conn.execute("SELECT commit_sha, bind_type FROM claims WHERE subject='构建'").fetchone()
     assert row["commit_sha"] == "deadbeef"
+    assert row["bind_type"] == "commit"
+
+
+def test_zero_change_claim_is_main_default(tmp_path):
+    """零改动会话（无 commit）产出的 claim 记 main_default，且之后被 commit 确认会升级。"""
+    from app.pipeline import publish
+    conn = _seed(tmp_path)
+    anchors = {"files_read": [], "files_written": [], "commands": [], "test_setups": []}
+
+    def make(v):
+        return {"kind": "fact", "subject": "排查结论", "predicate": "nginx",
+                "value": v, "scope": "全环境", "verified": False, "blast_radius": "high"}
+
+    publish.publish_claims(1, 1, [make("改完要 reload")], anchors, conn=conn, repo="github.com/o/r")
+    row = conn.execute("SELECT commit_sha, bind_type FROM claims WHERE subject='排查结论'").fetchone()
+    assert row["commit_sha"] is None
+    assert row["bind_type"] == "main_default"
+
+    # 同一条结论后来被一个已合入主干的 commit 再次确认 → 升级为 commit 绑定
+    publish.publish_claims(1, 1, [make("改完要 reload")], anchors, conn=conn,
+                           repo="github.com/o/r", commit_sha="cafe")
+    row = conn.execute("SELECT commit_sha, bind_type FROM claims WHERE subject='排查结论'").fetchone()
+    assert row["commit_sha"] == "cafe" and row["bind_type"] == "commit"
 
 
 def test_normalize_remote_variants():

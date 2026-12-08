@@ -276,7 +276,7 @@
     <div class="panel">
       <table>
         <thead>
-          <tr><th style="width:34px">#</th><th>知识</th><th style="width:86px">类型</th><th style="width:86px">影响面</th><th style="width:96px">验证</th><th style="width:100px">状态</th><th style="width:120px">来源</th></tr>
+          <tr><th style="width:34px">#</th><th>知识</th><th style="width:80px">类型</th><th style="width:80px">影响面</th><th style="width:90px">验证</th><th style="width:96px">绑定</th><th style="width:92px">状态</th><th style="width:110px">来源</th></tr>
         </thead>
         <tbody>
         {% for c in claims %}
@@ -290,6 +290,8 @@
             <td><span class="tag k-{{ c.kind }}">{{ c.kind }}</span></td>
             <td><span class="tag b-{{ c.blast_radius }}">{{ '高' if c.blast_radius == 'high' else '低' }}</span></td>
             <td><span class="tag vs-{{ c.verify_strength }}">{{ c.verify_strength }}</span></td>
+            <td><span class="tag {{ 'b-high' if c.bind_type == 'commit' else 'b-low' }}"
+                      title="{{ c.commit_sha or '零改动会话，默认归主干' }}">{{ 'commit' if c.bind_type == 'commit' else '主干默认' }}</span></td>
             <td><span class="tag st-{{ c.state }}">{{ c.state }}</span></td>
             <td>
               <div style="font-size:12px">{{ c.authors|join('、') or '—' }}</div>

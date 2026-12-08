@@ -29,10 +29,11 @@ def compute(conn) -> dict:
 
     repos = [dict(r) for r in conn.execute(
         "SELECT repo, COUNT(*) n FROM claims WHERE state='active' GROUP BY repo ORDER BY n DESC")]
+    binds = {k: _one(conn, "SELECT COUNT(*) FROM claims WHERE state='active' AND bind_type=?", (k,))
+             for k in ("commit", "main_default")}
 
     return {
-        "claims": {"total": total, **by_state,
-                   "by_repo": repos},
+        "claims": {"total": total, **by_state, "by_repo": repos, "by_bind_type": binds},
         "sessions": {"total": sessions, "published": published, "withdrawn": withdrawn,
                      "gated_out": gated, "discarded": discarded},
         "rates": {
