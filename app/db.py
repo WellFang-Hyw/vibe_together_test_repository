@@ -1,0 +1,49 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import contextmanager
+from pathlib import Path
+
+from .config import DB_PATH, ROOT
+
+SCHEMA = ROOT / "migrations" / "schema.sqlite.sql"
+
+
+def init_db(db_path: Path | None = None) -> None:
+    p = Path(db_path or DB_PATH)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(p)
+    try:
+        conn.executescript(SCHEMA.read_text(encoding="utf-8"))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+@contextmanager
+def connect(db_path: Path | None = None):
+    conn = sqlite3.connect(Path(db_path or DB_PATH))
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def dumps(v) -> str | None:
+    return None if v is None else json.dumps(v, ensure_ascii=False)
+
+
+def loads(v):
+    if not v:
+        return None
+    try:
+        return json.loads(v)
+    except Exception:
+        return None

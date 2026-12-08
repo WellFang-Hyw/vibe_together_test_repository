@@ -1,0 +1,116 @@
+// 读取 DSH 会话文件 -> 裁剪 -> 标准事件格式 -> POST 到平台。
+// 这是「客户端」侧：解压和裁剪都在这里做，服务端只收 JSON（§4.7）。
+// 用法:
+//   node tools/ingest.mjs --file <session.v4.jsonl.zstd> --author alice --url http://127.0.0.1:8000
+//   node tools/ingest.mjs --dir <dir> --author alice
+import fs from 'node:fs';
+import path from 'node:path';
+import zlib from 'node:zlib';
+
+const MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
+
+const argv = process.argv.slice(2);
+const arg = (k, d) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : d; };
+const URL_BASE = arg('url', 'http://127.0.0.1:8000').replace(/\/$/, '');
+const AUTHOR = arg('author', 'anonymous');
+
+function readRecords(file) {
+  const buf = fs.readFileSync(file);
+  const offs = [];
+  let i = 0;
+  while (true) { const at = buf.indexOf(MAGIC, i); if (at < 0) break; offs.push(at); i = at + 4; }
+  const recs = [];
+  for (let k = 0; k < offs.length; k++) {
+    const seg = buf.subarray(offs[k], k + 1 < offs.length ? offs[k + 1] : buf.length);
+    let text;
+    try { text = zlib.zstdDecompressSync(seg).toString('utf8'); } catch { continue; }
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue;
+      try { recs.push(JSON.parse(line)); } catch {}
+    }
+  }
+  return recs;
+}
+
+// 裁剪 + 转标准事件（§5.3 裁剪规则）
+function toEvents(recs) {
+  const DROP = new Set([
+    'system/message', 'request/header', 'request/context', 'step/start', 'step/end',
+    'session-log-deepseek/delivery-accepted', 'job/registered', 'job/settled',
+    'session/title', 'session/title-llm-request', 'deliverables/presented',
+    'permission/preset', 'sandbox/mode', 'approval/policy', 'approval/asked',
+    'approval/decided', 'command/run', 'command/done', 'agent/inbox/spliced',
+    'workspace/changes',
+  ]);
+  const calls = new Map();
+  const events = [];
+  let header = null;
+
+  for (const r of recs) {
+    if (r.type === 'session') { header = r; continue; }
+    if (DROP.has(r.type)) continue;
+
+    if (r.type === 'user/message') {
+      const c = r.data?.content || r.data?.message?.content || [];
+      const text = c.filter(b => b.type === 'text').map(b => b.text).join('\n');
+      if (text.trim()) events.push({ type: 'message', role: 'user', text });
+    } else if (r.type === 'assistant/message') {
+      const c = r.data?.message?.content || [];
+      const text = c.filter(b => b.type === 'text').map(b => b.text).join('\n');
+      if (text.trim()) events.push({ type: 'message', role: 'assistant', text });
+      // reasoning 与 stream 一律丢弃
+    } else if (r.type === 'tool/call') {
+      const d = r.data || {};
+      let args = {};
+      try { args = JSON.parse(d.arguments || '{}'); } catch {}
+      const ev = { type: 'tool_call', name: d.name, args, callId: d.callId };
+      calls.set(d.callId, ev);
+      events.push(ev);
+    } else if (r.type === 'tool/result') {
+      const d = r.data?.message || {};
+      const ev = calls.get(d.toolCallId);
+      if (ev) {
+        ev.is_error = !!d.isError;
+        ev.result = (d.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n').slice(0, 800);
+      }
+    }
+  }
+  return { header, events };
+}
+
+async function post(file) {
+  const recs = readRecords(file);
+  const { header, events } = toEvents(recs);
+  if (!events.length) { console.log(`skip (no events): ${path.basename(file)}`); return null; }
+
+  const body = {
+    author: AUTHOR,
+    agent_app: 'dsh',
+    capture_mode: 'plugin',
+    cwd: header?.cwd,
+    repo: header?.cwd,
+    trigger: 'manual',
+    events,
+  };
+  const res = await fetch(`${URL_BASE}/api/sessions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const out = await res.json();
+  const tag = out.gated_out ? 'GATED_OUT' : 'published';
+  console.log(`${path.basename(file).padEnd(34)} ${tag.padEnd(10)} claims=${(out.claims || []).length} ` +
+              `read=${out.anchors?.files_read ?? 0} write=${out.anchors?.files_written ?? 0} ` +
+              `cmds=${out.anchors?.commands ?? 0}` + (out.reason ? ` (${out.reason})` : ''));
+  for (const c of out.claims || []) console.log(`    - [${c.action}] ${c.subject} / ${c.predicate} -> ${c.verify_strength}`);
+  return out;
+}
+
+const file = arg('file');
+const dir = arg('dir');
+const targets = file ? [file]
+  : dir ? fs.readdirSync(dir).filter(f => f.endsWith('.zstd')).map(f => path.join(dir, f))
+  : [];
+if (!targets.length) { console.error('需要 --file 或 --dir'); process.exit(1); }
+
+for (const f of targets) await post(f);

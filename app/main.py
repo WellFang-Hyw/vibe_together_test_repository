@@ -1,0 +1,237 @@
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import HTMLResponse
+from fastapi.templating import Jinja2Templates
+from starlette.requests import Request
+
+from .db import connect, dumps, init_db, loads
+from .config import CATALOG_MAX, CTX_MAX_CLAIMS, CTX_TOKEN_BUDGET
+from .pipeline import anchor as anchor_mod
+from .pipeline import gate as gate_mod
+from .pipeline import publish as publish_mod
+from .pipeline.extract import extract_claims
+from .pipeline.redact import redact_obj
+
+app = FastAPI(title="memory-hub", version="0.1.0")
+TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "web" / "templates"))
+
+
+@app.on_event("startup")
+def _startup() -> None:
+    init_db()
+
+
+def _author_id(conn, name: str) -> int:
+    row = conn.execute("SELECT id FROM users WHERE name=?", (name,)).fetchone()
+    if row:
+        return row["id"]
+    return conn.execute("INSERT INTO users (name) VALUES (?)", (name,)).lastrowid
+
+
+def _anchor_counts(anchors: dict) -> dict:
+    return {
+        "files_read": len(anchors.get("files_read") or []),
+        "files_written": len(anchors.get("files_written") or []),
+        "commands": len(anchors.get("commands") or []),
+        "test_setups": len(anchors.get("test_setups") or []),
+    }
+
+
+@app.get("/health")
+def health() -> dict:
+    return {"ok": True}
+
+
+@app.post("/api/sessions")
+def ingest(payload: dict) -> dict:
+    """客户端（插件/CLI）已经解压并裁剪过，这里只收标准事件格式（§4.7）。"""
+    events = payload.get("events") or []
+    if not events:
+        raise HTTPException(400, "events 为空")
+
+    session_meta = {
+        "author": payload.get("author") or "anonymous",
+        "agent_app": payload.get("agent_app") or "dsh",
+        "capture_mode": payload.get("capture_mode") or "plugin",
+        "cwd": payload.get("cwd"),
+        "repo": payload.get("repo"),
+        "trigger": payload.get("trigger") or "manual",
+    }
+
+    # 1) 脱敏必须发生在落盘前（D7）
+    cleaned, redaction_hits = [], []
+    for ev in events:
+        cleaned_ev = redact_obj(ev, redaction_hits)
+        cleaned.append(cleaned_ev)
+
+    # 2) 锚点：纯程序
+    anchors = anchor_mod.extract(cleaned)
+
+    # 3) 门禁
+    commits = payload.get("commits") or []
+    keep, gate_reason = gate_mod.should_distill(
+        anchors, [r for r in [session_meta["repo"], session_meta["cwd"]] if r], len(commits)
+    )
+
+    with connect() as conn:
+        author_id = _author_id(conn, session_meta["author"])
+        sid = conn.execute(
+            """INSERT INTO sessions
+               (author_id,agent_app,capture_mode,cwd,repo,binding_src,lifecycle,status,trigger,last_chunk_at)
+               VALUES (?,?,?,?,?,?,?,?,?,datetime('now'))""",
+            (author_id, session_meta["agent_app"], session_meta["capture_mode"],
+             session_meta["cwd"], session_meta["repo"],
+             "auto_cwd" if session_meta["cwd"] else "unknown",
+             "closed", "received" if keep else "gated_out", session_meta["trigger"]),
+        ).lastrowid
+
+        conn.execute(
+            """INSERT INTO session_anchors
+               (session_id,files_read,files_written,commands,test_setups,skipped,extracted_by)
+               VALUES (?,?,?,?,?,?,?)""",
+            (sid, dumps(anchors["files_read"]), dumps(anchors["files_written"]),
+             dumps(anchors["commands"]), dumps(anchors["test_setups"]),
+             dumps(anchors["skipped"]), "program"),
+        )
+        for c in commits:
+            conn.execute(
+                "INSERT OR IGNORE INTO session_commits (session_id,commit_sha,repo,bind_strength) VALUES (?,?,?,?)",
+                (sid, c.get("sha"), c.get("repo") or session_meta["repo"] or "", c.get("strength") or "strong"),
+            )
+
+        if not keep:
+            conn.execute("UPDATE sessions SET error=? WHERE id=?", (f"gated_out: {gate_reason}", sid))
+            return {"session_id": sid, "gated_out": True, "reason": gate_reason,
+                    "anchors": _anchor_counts(anchors), "claims": []}
+
+        # 4) 蒸馏 + 发布
+        claims = extract_claims(cleaned)
+        results = publish_mod.publish_claims(sid, author_id, claims, anchors, conn=conn)
+        conn.execute("UPDATE sessions SET status='published', distilled_at=datetime('now') WHERE id=?", (sid,))
+
+    return {
+        "session_id": sid,
+        "gated_out": False,
+        "gate": gate_reason,
+        "redaction_hits": sorted(set(redaction_hits)),
+        "anchors": {
+            "files_read": len(anchors["files_read"]),
+            "files_written": len(anchors["files_written"]),
+            "commands": len(anchors["commands"]),
+            "test_setups": len(anchors["test_setups"]),
+        },
+        "claims": results,
+    }
+
+
+@app.get("/api/claims")
+def list_claims(state: str = "active", q: str | None = None, limit: int = 200) -> dict:
+    sql = "SELECT * FROM claims WHERE state=?"
+    args: list = [state]
+    if q:
+        sql += " AND (subject LIKE ? OR predicate LIKE ? OR value LIKE ?)"
+        args += [f"%{q}%"] * 3
+    sql += " ORDER BY updated_at DESC LIMIT ?"
+    args.append(limit)
+    with connect() as conn:
+        rows = conn.execute(sql, args).fetchall()
+    return {"count": len(rows), "items": [
+        {**dict(r), "code_ref": loads(r["code_ref"])} for r in rows
+    ]}
+
+
+@app.get("/api/claims/{claim_id}")
+def get_claim(claim_id: int) -> dict:
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM claims WHERE id=?", (claim_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "not found")
+        revs = conn.execute("SELECT * FROM claim_revisions WHERE claim_id=? ORDER BY rev", (claim_id,)).fetchall()
+        evs = conn.execute(
+            """SELECT e.*, s.agent_app, u.name AS author FROM claim_evidence e
+               JOIN sessions s ON s.id=e.session_id JOIN users u ON u.id=s.author_id
+               WHERE e.claim_id=? ORDER BY e.id""", (claim_id,)).fetchall()
+    return {"claim": {**dict(row), "code_ref": loads(row["code_ref"])},
+            "revisions": [dict(r) for r in revs], "evidence": [dict(e) for e in evs]}
+
+
+@app.post("/api/sessions/{session_id}/withdraw")
+def withdraw(session_id: int, payload: dict | None = None) -> dict:
+    """D17：24h 撤回窗口。产出置 discarded，不删。"""
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "session not found")
+        ids = [r["claim_id"] for r in conn.execute(
+            "SELECT DISTINCT claim_id FROM claim_evidence WHERE session_id=?", (session_id,)).fetchall()]
+        for cid in ids:
+            conn.execute("UPDATE claims SET state='discarded', updated_at=datetime('now') WHERE id=?", (cid,))
+            conn.execute(
+                """INSERT INTO claim_revisions (claim_id,rev,prev_value,new_value,prev_state,new_state,by_session,why)
+                   SELECT id, current_rev+1, value, value, state, 'discarded', ?, '作者撤回'
+                   FROM claims WHERE id=?""", (session_id, cid))
+        conn.execute("UPDATE sessions SET status='withdrawn' WHERE id=?", (session_id,))
+    return {"session_id": session_id, "discarded_claims": len(ids)}
+
+
+@app.get("/api/context")
+def context(files: str | None = None, limit: int | None = None) -> dict:
+    """注入预览（D15）：pinned 全给 + 按 score 取预算内条目 + 其余给目录。"""
+    want = {f.lower() for f in (files or "").split(",") if f.strip()}
+    with connect() as conn:
+        rows = conn.execute("SELECT * FROM claims WHERE state='active'").fetchall()
+
+    def score(r) -> float:
+        ref = loads(r["code_ref"]) or {}
+        f = (ref.get("file") or "").lower()
+        rel = 10 if f and f in want else (3 if f and any(f.startswith(w.rsplit('/', 1)[0] + '/') for w in want) else 1)
+        conf = {"强": 1.0, "弱": 0.5, "未验证": 0.3}.get(r["verify_strength"], 0.3)
+        return rel * conf * 1.0
+
+    ordered = sorted(rows, key=lambda r: (-(r["pinned"] or 0), -score(r)))
+    pinned = [r for r in ordered if r["pinned"]]
+    rest = [r for r in ordered if not r["pinned"]]
+
+    picked, used = [], 0
+    cap = limit or CTX_MAX_CLAIMS
+    for r in rest:
+        cost = max(1, len(r["value"]) // 4)  # 粗估 token
+        if len(picked) >= cap or used + cost > CTX_TOKEN_BUDGET:
+            break
+        picked.append(r)
+        used += cost
+
+    def brief(r):
+        return {"id": r["id"], "subject": r["subject"], "predicate": r["predicate"],
+                "summary": r["value"][:60], "verify_strength": r["verify_strength"],
+                "scope": r["scope"], "kind": r["kind"]}
+
+    return {
+        "pinned": [brief(r) for r in pinned],
+        "context": [brief(r) for r in picked],
+        "catalog": [brief(r) for r in ordered[len(pinned) + len(picked): len(pinned) + len(picked) + CATALOG_MAX]],
+        "budget": {"max_claims": cap, "used_claims": len(picked), "max_tokens": CTX_TOKEN_BUDGET, "est_tokens": used},
+    }
+
+
+@app.get("/", response_class=HTMLResponse)
+def index(request: Request):
+    with connect() as conn:
+        claims = conn.execute("SELECT * FROM claims ORDER BY updated_at DESC LIMIT 200").fetchall()
+        sessions = conn.execute("SELECT * FROM sessions ORDER BY id DESC LIMIT 30").fetchall()
+        stats = {
+            "claims": conn.execute("SELECT COUNT(*) c FROM claims").fetchone()["c"],
+            "active": conn.execute("SELECT COUNT(*) c FROM claims WHERE state='active'").fetchone()["c"],
+            "sessions": conn.execute("SELECT COUNT(*) c FROM sessions").fetchone()["c"],
+            "gated": conn.execute("SELECT COUNT(*) c FROM sessions WHERE status='gated_out'").fetchone()["c"],
+        }
+    return TEMPLATES.TemplateResponse(request, "index.html", {
+        "claims": [dict(r) for r in claims],
+        "sessions": [dict(r) for r in sessions],
+        "stats": stats,
+    })

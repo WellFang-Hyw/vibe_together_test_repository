@@ -1,0 +1,45 @@
+{
+  "repo": "D:\\Resources\\vibe_together_test",
+  "repo_url": "https://github.com/WellFang-Hyw/vibe_together_test_repository",
+  "sessions": [
+    {
+      "file": "01_setup.jsonl.zstd",
+      "name": "01_setup",
+      "cwd": "D:\\Resources\\vibe_together_test",
+      "repo": "D:\\Resources\\vibe_together_test",
+      "gated_out": false,
+      "claims_min": 2
+    },
+    {
+      "file": "02_webhook_idempotency.jsonl.zstd",
+      "name": "02_webhook_idempotency",
+      "cwd": "D:\\Resources\\vibe_together_test",
+      "repo": "D:\\Resources\\vibe_together_test",
+      "gated_out": false,
+      "claims_min": 2
+    },
+    {
+      "file": "03_nginx_no_commit.jsonl.zstd",
+      "name": "03_nginx_no_commit",
+      "cwd": "D:\\Resources\\vibe_together_test",
+      "repo": "D:\\Resources\\vibe_together_test",
+      "gated_out": false,
+      "claims_min": 1
+    },
+    {
+      "file": "04_vague_chat.jsonl.zstd",
+      "name": "04_vague_chat",
+      "cwd": "D:\\Resources\\vibe_together_test",
+      "repo": "D:\\Resources\\vibe_together_test",
+      "gated_out": true
+    },
+    {
+      "file": "05_filter_and_open.jsonl.zstd",
+      "name": "05_filter_and_open",
+      "cwd": "D:\\Resources\\vibe_together_test",
+      "repo": "D:\\Resources\\vibe_together_test",
+      "gated_out": false,
+      "claims_min": 2
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+# 本地环境（含密钥，绝不入库）
+.env
+.env.*
+!.env.example
+
+# 运行时数据
+var/
+*.db
+*.db-journal
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Node
+node_modules/
+
+# OS / 编辑器
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
