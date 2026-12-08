@@ -32,7 +32,7 @@ DEEPSEEK_MODEL = os.environ.get("DEEPSEEK_MODEL", "deepseek-chat")
 # 注入预算（D15）
 PINNED_ONLY = False
 CTX_TOKEN_BUDGET = int(os.environ.get("MEMORY_CTX_TOKENS", "1500"))
-CTX_MAX_CLAIMS = int(os.environ.get("MEMORY_CTX_CLAIMS", "20"))
+CTX_MAX_CLAIMS = int(os.environ.get("MEMORY_CTX_CLAIMS", "40"))
 CATALOG_MAX = 40
 
 # 蒸馏产出上限（每段）。实测放开到 15 条/段时，单个真实会话能吐 179 条，噪音比不可接受

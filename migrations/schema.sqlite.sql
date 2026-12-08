@@ -73,6 +73,7 @@ CREATE TABLE IF NOT EXISTS heartbeats (
 
 CREATE TABLE IF NOT EXISTS claims (
   id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  repo            TEXT,                          -- 项目/仓库归属，看板按它分类
   subject         TEXT NOT NULL,
   predicate       TEXT NOT NULL,
   value           TEXT NOT NULL,

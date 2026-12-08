@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query
@@ -35,8 +35,18 @@ def _author_id(conn, name: str) -> int:
     return conn.execute("INSERT INTO users (name) VALUES (?)", (name,)).lastrowid
 
 
-def _anchor_counts(anchors: dict) -> dict:
-    return {
+def _local(ts: str | None) -> str | None:
+    """SQLite 的 datetime('now') 是 UTC，展示时换成 +08:00。"""
+    if not ts:
+        return None
+    try:
+        return (datetime.strptime(ts[:19], "%Y-%m-%d %H:%M:%S")
+                + timedelta(hours=8)).strftime("%m-%d %H:%M")
+    except Exception:
+        return ts[:16]
+
+
+def _anchor_counts(anchors: dict) -> dict:    return {
         "files_read": len(anchors.get("files_read") or []),
         "files_written": len(anchors.get("files_written") or []),
         "commands": len(anchors.get("commands") or []),
@@ -115,7 +125,8 @@ def ingest(payload: dict) -> dict:
         claims, errors = extract_claims(cleaned)
         decisions = merge_mod.decide(conn, claims) if claims else []
         results = (publish_mod.publish_claims(sid, author_id, claims, anchors,
-                                              conn=conn, decisions=decisions)
+                                              conn=conn, decisions=decisions,
+                                              repo=session_meta.get("repo") or session_meta.get("cwd"))
                    if claims else [])
         # 三态要分清：模型没抽到 / 调用失败 / 正常入库
         status = "published" if claims else ("received" if errors else "discarded")
@@ -233,21 +244,101 @@ def context(files: str | None = None, limit: int | None = None) -> dict:
 
 
 @app.get("/", response_class=HTMLResponse)
-def index(request: Request):
+def index(request: Request, repo: str | None = None, kind: str | None = None,
+          state: str | None = "active", blast: str | None = None, q: str | None = None):
     with connect() as conn:
-        claims = conn.execute("SELECT * FROM claims ORDER BY updated_at DESC LIMIT 200").fetchall()
-        sessions = conn.execute("SELECT * FROM sessions ORDER BY id DESC LIMIT 30").fetchall()
-        stats = {
-            "claims": conn.execute("SELECT COUNT(*) c FROM claims").fetchone()["c"],
-            "active": conn.execute("SELECT COUNT(*) c FROM claims WHERE state='active'").fetchone()["c"],
-            "filtered": conn.execute("SELECT COUNT(*) c FROM claims WHERE state='filtered'").fetchone()["c"],
-            "sessions": conn.execute("SELECT COUNT(*) c FROM sessions").fetchone()["c"],
-            "gated": conn.execute("SELECT COUNT(*) c FROM sessions WHERE status='gated_out'").fetchone()["c"],
-        }
-    return TEMPLATES.TemplateResponse(request, "index.html", {
-        "claims": [dict(r) for r in claims],
-        "sessions": [dict(r) for r in sessions],
+        claims = [dict(r) for r in conn.execute(
+            "SELECT * FROM claims ORDER BY updated_at DESC, id DESC").fetchall()]
+        sessions = [dict(r) for r in conn.execute(
+            """SELECT s.*, u.name AS author,
+                      (SELECT COUNT(*) FROM claim_evidence e WHERE e.session_id=s.id) AS claim_count
+               FROM sessions s LEFT JOIN users u ON u.id=s.author_id
+               ORDER BY s.id DESC LIMIT 60""").fetchall()]
+        authors_of: dict[int, list[str]] = {}
+        for r in conn.execute(
+                """SELECT DISTINCT e.claim_id, u.name FROM claim_evidence e
+                   JOIN sessions s ON s.id=e.session_id JOIN users u ON u.id=s.author_id"""):
+            authors_of.setdefault(r["claim_id"], []).append(r["name"])
+
+    def short_repo(p: str | None) -> str:
+        if not p:
+            return "未归属项目"
+        p = p.rstrip("\\/").replace("/", "\\")
+        return p.split("\\")[-1] or p
+
+    # ── 项目分类 ──
+    projects: dict[str, dict] = {}
+    for c in claims:
+        name = short_repo(c.get("repo"))
+        pj = projects.setdefault(name, {"name": name, "path": c.get("repo"), "claims": 0,
+                                        "high": 0, "people": set(), "kinds": {}})
+        pj["claims"] += 1
+        pj["high"] += 1 if c.get("blast_radius") == "high" else 0
+        pj["kinds"][c["kind"]] = pj["kinds"].get(c["kind"], 0) + 1
+        pj["people"].update(authors_of.get(c["id"], []))
+    for s in sessions:
+        name = short_repo(s.get("repo") or s.get("cwd"))
+        pj = projects.setdefault(name, {"name": name, "path": s.get("repo") or s.get("cwd"),
+                                        "claims": 0, "high": 0, "people": set(), "kinds": {}})
+        pj["sessions"] = pj.get("sessions", 0) + 1
+        if s.get("author"):
+            pj["people"].add(s["author"])
+    for pj in projects.values():
+        pj["people"] = sorted(pj["people"])
+        pj.setdefault("sessions", 0)
+
+    # ── 提交人员 ──
+    people: dict[str, dict] = {}
+    for s in sessions:
+        nm = s.get("author") or "未知"
+        pp = people.setdefault(nm, {"name": nm, "sessions": 0, "claims": 0, "projects": set()})
+        pp["sessions"] += 1
+        pp["claims"] += s.get("claim_count") or 0
+        pp["projects"].add(short_repo(s.get("repo") or s.get("cwd")))
+    for pp in people.values():
+        pp["projects"] = sorted(pp["projects"])
+
+    # ── 筛选 ──
+    view = claims
+    if repo:
+        view = [c for c in view if short_repo(c.get("repo")) == repo]
+    if kind:
+        view = [c for c in view if c["kind"] == kind]
+    if state:
+        view = [c for c in view if c["state"] == state]
+    if blast:
+        view = [c for c in view if c.get("blast_radius") == blast]
+    if q:
+        needle = q.lower()
+        view = [c for c in view if needle in f"{c['subject']}{c['predicate']}{c['value']}".lower()]
+    for c in view:
+        c["authors"] = authors_of.get(c["id"], [])
+        c["display_time"] = _local(c.get("updated_at"))
+    for s in sessions:
+        s["display_time"] = _local(s.get("started_at") or s.get("last_chunk_at"))
+
+    stats = {
+        "claims": len(claims),
+        "active": sum(1 for c in claims if c["state"] == "active"),
+        "filtered": sum(1 for c in claims if c["state"] == "filtered"),
+        "superseded": sum(1 for c in claims if c["state"] == "superseded"),
+        "sessions": len(sessions),
+        "gated": sum(1 for s in sessions if s["status"] == "gated_out"),
+        "projects": len(projects),
+        "people": len(people),
+    }
+    kinds = {k: sum(1 for c in claims if c["kind"] == k) for k in ("fact", "decision", "open")}
+
+    return TEMPLATES.TemplateResponse(request, "dashboard.html", {
+        "claims": view,
+        "total_shown": len(view),
+        "sessions": sessions[:12],
         "stats": stats,
+        "kinds": kinds,
+        "projects": sorted(projects.values(), key=lambda p: -p["claims"]),
+        "people": sorted(people.values(), key=lambda p: -p["sessions"]),
         "blast_publish": ",".join(sorted(BLAST_PUBLISH_ALLOW)),
         "blast_inject": ",".join(sorted(BLAST_INJECT_ALLOW)),
+        "f": {"repo": repo or "", "kind": kind or "", "state": state or "", "blast": blast or "", "q": q or ""},
+        "ctx_budget": CTX_MAX_CLAIMS,
     })

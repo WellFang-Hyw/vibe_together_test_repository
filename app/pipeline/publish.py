@@ -23,7 +23,8 @@ def _has_test_cmd(anchors: dict) -> bool:
 
 
 def publish_claims(session_id: int, author_id: int, claims: list[dict],
-                   anchors: dict, conn=None, decisions: list[dict] | None = None) -> list[dict]:
+                   anchors: dict, conn=None, decisions: list[dict] | None = None,
+                   repo: str | None = None) -> list[dict]:
     """decisions 与 claims 等长，来自 merge.decide()；缺省时退化为精确 key 匹配。"""
     results = []
     own = conn is None
@@ -64,9 +65,9 @@ def publish_claims(session_id: int, author_id: int, claims: list[dict],
             if row is None:
                 state = "active" if publish_ok else "filtered"
                 cur = conn.execute(
-                    """INSERT INTO claims (subject,predicate,value,kind,scope,verify_strength,code_ref,blast_radius,state)
-                       VALUES (?,?,?,?,?,?,?,?,?)""",
-                    (subject, predicate, value, kind, scope, strength, dumps(code_ref), blast, state),
+                    """INSERT INTO claims (repo,subject,predicate,value,kind,scope,verify_strength,code_ref,blast_radius,state)
+                       VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                    (repo, subject, predicate, value, kind, scope, strength, dumps(code_ref), blast, state),
                 )
                 claim_id, action, rev = cur.lastrowid, ("created" if publish_ok else "filtered"), 1
                 conn.execute(
@@ -86,9 +87,9 @@ def publish_claims(session_id: int, author_id: int, claims: list[dict],
                 conn.execute(
                     """UPDATE claims
                        SET value=?, kind=?, scope=?, verify_strength=?, code_ref=?, blast_radius=?,
-                           current_rev=?, updated_at=datetime('now')
+                           repo=COALESCE(repo, ?), current_rev=?, updated_at=datetime('now')
                        WHERE id=?""",
-                    (new_value, kind, scope, strength, dumps(code_ref), blast, rev, claim_id),
+                    (new_value, kind, scope, strength, dumps(code_ref), blast, repo, rev, claim_id),
                 )
                 if merged:
                     action = "merged"

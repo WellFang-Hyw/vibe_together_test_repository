@@ -16,9 +16,18 @@ def init_db(db_path: Path | None = None) -> None:
     conn = sqlite3.connect(p)
     try:
         conn.executescript(SCHEMA.read_text(encoding="utf-8"))
+        _migrate(conn)
         conn.commit()
     finally:
         conn.close()
+
+
+def _migrate(conn) -> None:
+    """轻量迁移：给老库补列。M0 阶段够用，M1 换 alembic。"""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(claims)")}
+    if "repo" not in cols:
+        conn.execute("ALTER TABLE claims ADD COLUMN repo TEXT")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_claim_repo ON claims (repo)")
 
 
 @contextmanager
