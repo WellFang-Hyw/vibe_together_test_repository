@@ -138,7 +138,7 @@
 <div class="wrap">
 
   <div class="kpis">
-    <div class="kpi"><div class="n">{{ stats.claims }}</div><div class="l">claim 总数</div><div class="s">{{ stats.active }} active · {{ stats.filtered }} filtered · {{ stats.orphan }} 未归属</div></div>
+    <div class="kpi"><div class="n">{{ stats.claims }}</div><div class="l">claim 总数</div><div class="s">{{ stats.active }} active · {{ stats.filtered }} filtered{% if stats.orphan %} · {{ stats.orphan }} 未归属{% endif %}</div></div>
     <div class="kpi"><div class="n">{{ stats.projects }}</div><div class="l">项目</div><div class="s">{{ stats.sessions }} 次会话投递</div></div>
     <div class="kpi"><div class="n">{{ stats.people }}</div><div class="l">提交人员</div><div class="s">{{ stats.gated }} 次被门禁拦下</div></div>
     <div class="kpi"><div class="n">{{ stats.superseded }}</div><div class="l">已归并</div><div class="s">保留可查，不删除</div></div>

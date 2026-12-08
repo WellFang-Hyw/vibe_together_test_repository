@@ -15,7 +15,6 @@ const arg = (k, d) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i
 const URL_BASE = arg('url', 'http://127.0.0.1:8000').replace(/\/$/, '');
 const AUTHOR = arg('author', 'anonymous');
 const REMOTE_OVERRIDE = arg('remote');
-const ALLOW_ORPHAN = argv.includes('--allow-orphan');
 
 // 项目身份来自远端仓，不是本地路径。取 origin，失败返回 null（服务端会记为未归属）。
 function gitRemote(cwd) {
@@ -27,6 +26,26 @@ function gitRemote(cwd) {
   } catch {
     return null;
   }
+}
+
+// 只解第一帧拿 header（cwd），用于在任何上传发生前判定项目归属。
+// 隐私要求：判定不通过就不要碰后面的内容，更不要上传。
+function readHeader(file) {
+  const buf = fs.readFileSync(file);
+  const at = buf.indexOf(MAGIC);
+  if (at < 0) return null;
+  const next = buf.indexOf(MAGIC, at + 4);
+  const seg = buf.subarray(at, next < 0 ? buf.length : next);
+  let text;
+  try { text = zlib.zstdDecompressSync(seg).toString('utf8'); } catch { return null; }
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const r = JSON.parse(line);
+      if (r.type === 'session') return r;
+    } catch {}
+  }
+  return null;
 }
 
 function readRecords(file) {
@@ -94,16 +113,19 @@ function toEvents(recs) {
 }
 
 async function post(file, dumpPath) {
-  const recs = readRecords(file);
-  const { header, events } = toEvents(recs);
-  if (!events.length) { console.log(`skip (no events): ${path.basename(file)}`); return null; }
-
+  // ① 先只解 header，判定项目归属——不通过就到此为止，不读正文、不上传
+  const header = readHeader(file);
   const remote = REMOTE_OVERRIDE || header?.remote || gitRemote(header?.cwd);
-  if (!remote && !ALLOW_ORPHAN) {
-    console.log(`${path.basename(file).padEnd(34)} SKIP      不是 git 仓 / 取不到 remote；` +
-                `用 --remote <url> 指定项目，或 --allow-orphan 强制投递（会隔离，不参与注入）`);
+  if (!remote) {
+    console.log(`${path.basename(file).padEnd(34)} SKIP       无项目归属（不是 git 仓 / 取不到 remote）；` +
+                `不上传、不总结。在仓库目录下运行，或加 --remote <url>`);
     return null;
   }
+
+  // ② 通过归属校验后才解全量
+  const recs = readRecords(file);
+  const { events } = toEvents(recs);
+  if (!events.length) { console.log(`skip (no events): ${path.basename(file)}`); return null; }
 
   const body = {
     author: AUTHOR,

@@ -199,8 +199,9 @@ def test_normalize_remote_variants():
     assert project_name("github.com/owner/repo") == "owner/repo"
 
 
-def test_publish_without_repo_marks_orphan(tmp_path):
-    """没有项目归属的 claim 不能 active——它无法归并、无法按项目检索。"""
+def test_publish_without_repo_is_rejected(tmp_path):
+    """没有项目归属的 claim 不能入库——这是隐私红线，不是"隔离一下"。"""
+    import pytest
     from app.db import init_db, connect
     from app.pipeline import publish
 
@@ -212,9 +213,8 @@ def test_publish_without_repo_marks_orphan(tmp_path):
         sid = conn.execute(
             "INSERT INTO sessions (author_id,agent_app,capture_mode,status) VALUES (1,'dsh','plugin','received')"
         ).lastrowid
-        res = publish.publish_claims(sid, 1, [{
-            "kind": "fact", "subject": "孤儿", "predicate": "p", "value": "v",
-            "scope": "全环境", "verified": False, "blast_radius": "high"}], anchors, conn=conn)
-        row = conn.execute("SELECT * FROM claims").fetchone()
-    assert res[0]["action"] == "orphan"
-    assert row["state"] == "orphan"
+        with pytest.raises(ValueError):
+            publish.publish_claims(sid, 1, [{
+                "kind": "fact", "subject": "孤儿", "predicate": "p", "value": "v",
+                "scope": "全环境", "verified": False, "blast_radius": "high"}], anchors, conn=conn)
+        assert conn.execute("SELECT COUNT(*) c FROM claims").fetchone()["c"] == 0

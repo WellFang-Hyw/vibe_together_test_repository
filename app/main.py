@@ -71,6 +71,17 @@ def ingest(payload: dict) -> dict:
     remote_raw = payload.get("remote") or payload.get("repo_url") or payload.get("repo")
     project_key = normalize_remote(remote_raw)
 
+    # ── 隐私红线：没有项目归属的会话一律拒收 ─────────────────────
+    # 不是隔离，是根本不收。一旦接收就意味着：用户的全量对话已离开本机、
+    # 已存储、且会被发给第三方模型。这是收集行为，撤销不了。
+    # 用户装了插件不等于同意被监控全部聊天。
+    if not project_key:
+        raise HTTPException(
+            400,
+            "拒绝接收：缺少项目归属（git remote）。未绑定项目的会话不得上传——"
+            "这属于收集用户个人会话，需要明确授权。请在仓库目录下运行，或用 --remote 指定所在仓。",
+        )
+
     session_meta = {
         "author": payload.get("author") or "anonymous",
         "agent_app": payload.get("agent_app") or "dsh",

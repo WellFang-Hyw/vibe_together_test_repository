@@ -25,7 +25,12 @@ def _has_test_cmd(anchors: dict) -> bool:
 def publish_claims(session_id: int, author_id: int, claims: list[dict],
                    anchors: dict, conn=None, decisions: list[dict] | None = None,
                    repo: str | None = None) -> list[dict]:
-    """decisions 与 claims 等长，来自 merge.decide()；缺省时退化为精确 key 匹配。"""
+    """decisions 与 claims 等长，来自 merge.decide()；缺省时退化为精确 key 匹配。
+
+    repo 必填：无项目归属的知识不允许入库（隐私红线，见 D19）。
+    """
+    if not repo:
+        raise ValueError("拒绝发布：claim 必须绑定项目（git remote），不允许无归属入库")
     results = []
     own = conn is None
     ctx = connect() if own else conn
@@ -47,9 +52,6 @@ def publish_claims(session_id: int, author_id: int, claims: list[dict],
             is_ver = bool(c.get("verified")) and test_run
             strength = calc_verify_strength(scope, is_ver, bool(code_ref))
             publish_ok = blast in BLAST_PUBLISH_ALLOW
-            # 没有项目归属 = 孤儿。不激活：它无法被归并、无法按项目检索、
-            # 无法绑代码坐标过期，进主库只会成为没人找得到的噪音。
-            orphan = not repo
 
             # 先看归并决策；没有再退回精确 key 匹配
             decision = decisions[idx] if idx < len(decisions) else {"op": "new"}
@@ -66,16 +68,15 @@ def publish_claims(session_id: int, author_id: int, claims: list[dict],
                 ).fetchone()
 
             if row is None:
-                state = "orphan" if orphan else ("active" if publish_ok else "filtered")
+                state = "active" if publish_ok else "filtered"
                 cur = conn.execute(
                     """INSERT INTO claims (repo,subject,predicate,value,kind,scope,verify_strength,code_ref,blast_radius,state)
                        VALUES (?,?,?,?,?,?,?,?,?,?)""",
                     (repo, subject, predicate, value, kind, scope, strength, dumps(code_ref), blast, state),
                 )
-                claim_id, action, rev = cur.lastrowid, ("created" if state == "active" else state), 1
-                why = ("首次入库" if state == "active"
-                       else ("无项目归属，隔离为 orphan，指派项目后可激活" if orphan
-                             else f"首次入库但影响面={blast}被过滤，未激活"))
+                claim_id, action, rev = cur.lastrowid, ("created" if publish_ok else "filtered"), 1
+                why = ("首次入库" if publish_ok
+                       else f"首次入库但影响面={blast}被过滤，未激活")
                 conn.execute(
                     """INSERT INTO claim_revisions (claim_id,rev,prev_value,new_value,new_state,by_session,why)
                        VALUES (?,?,?,?,?,?,?)""",
