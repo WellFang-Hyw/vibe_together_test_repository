@@ -173,6 +173,16 @@ tests/fixtures/sessions/ 5 个模拟会话 + manifest
 | 注入预算预览 `/api/context` | 覆盖率对账、度量看板 |
 | 撤回接口 | 并发冲突的版本号乐观锁 |
 
+## 灌演示数据（不调模型、不花钱）
+
+```bash
+python tools/seed_demo.py            # 灌 15 条演示 claim + 2 个缺陷 task
+python tools/seed_demo.py --reset    # 先清掉旧的 demo 数据再灌
+python tools/seed_demo.py --purge    # 只清
+```
+
+演示数据作者记为 `demo`，全部标 `main_default`（无 commit 证据），**锚点也是构造的**——只为了让看板有颜色层次，不代表真实验证过。
+
 ## 跑测试
 
 ```bash
