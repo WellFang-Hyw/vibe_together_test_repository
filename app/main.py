@@ -148,6 +148,13 @@ def ingest(payload: dict) -> dict:
              "closed", "received" if keep else "gated_out", session_meta["trigger"]),
         ).lastrowid
 
+        # 心跳对账：这个会话已经上报过了，覆盖率里不再算漏
+        if payload.get("client_id"):
+            conn.execute(
+                """UPDATE heartbeats SET reported_session_id=?
+                   WHERE client_id=? AND session_key IS ?""",
+                (sid, payload.get("client_id"), payload.get("session_key")))
+
         conn.execute(
             """INSERT INTO session_anchors
                (session_id,files_read,files_written,commands,test_setups,skipped,extracted_by)
@@ -399,6 +406,44 @@ def resolve_issue(task_id: int) -> dict:
     if not r.get("ok"):
         raise HTTPException(404, r.get("reason") or "not found")
     return r
+
+
+@app.post("/api/heartbeats")
+def heartbeat(payload: dict) -> dict:
+    """客户端心跳：只报「我起来了、在哪个目录、哪个会话」，不上报任何内容。
+
+    用途是覆盖率对账——没有它就无法知道漏了多少会话（D13）。
+    """
+    client_id = (payload.get("client_id") or "").strip()
+    if not client_id:
+        raise HTTPException(400, "需要 client_id")
+    session_key = payload.get("session_key")
+    author = payload.get("author") or "anonymous"
+    agent_app = payload.get("agent_app") or "dsh"
+    with connect() as conn:
+        aid = _author_id(conn, author)
+        conn.execute(
+            """INSERT INTO heartbeats (client_id,author_id,agent_app,session_key,first_seen,last_seen)
+               VALUES (?,?,?,?,datetime('now'),datetime('now'))
+               ON CONFLICT(client_id,session_key) DO UPDATE SET last_seen=datetime('now')""",
+            (client_id, aid, agent_app, session_key),
+        )
+        total = conn.execute("SELECT COUNT(*) c FROM heartbeats").fetchone()["c"]
+        reported = conn.execute(
+            "SELECT COUNT(*) c FROM heartbeats WHERE reported_session_id IS NOT NULL").fetchone()["c"]
+    return {"ok": True, "total": total, "reported": reported,
+            "coverage": round(reported / total, 3) if total else None}
+
+
+@app.get("/api/heartbeats")
+def list_heartbeats(missing: bool = False) -> dict:
+    sql = "SELECT * FROM heartbeats"
+    if missing:
+        sql += " WHERE reported_session_id IS NULL"
+    sql += " ORDER BY last_seen DESC LIMIT 100"
+    with connect() as conn:
+        rows = [dict(r) for r in conn.execute(sql).fetchall()]
+    return {"count": len(rows), "items": rows}
 
 
 @app.get("/api/metrics")

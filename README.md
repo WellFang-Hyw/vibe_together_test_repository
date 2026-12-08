@@ -123,16 +123,16 @@ python -m app.mcp_server          # stdio，newline-delimited JSON-RPC
 | — | 隐私红线：无归属会话不收集（D19） | ✅ |
 | — | 会话控制台：总结 / 上传 + git 路径 | ✅ |
 | M1 | MCP 检索与注入 + 导出包 | ✅ |
-| M2 | 客户端自动触发（watcher / 软关闭 / heartbeat） | ⬜ 未做（控制台是手动版） |
+| M2 | 客户端自动触发（watcher / 软关闭 / heartbeat） | ✅ 本地守护进程版（DSH 插件装不了） |
 | M3 | CI 触发 + code_ref 校验 + stale | 🟡 接口与校验已做；CI 侧脚本未接 |
 | M4 | 生命周期 + 度量 | 🟡 扫描与指标已做；task 推导未做 |
 
 ## 尚未完成
 
-- **客户端自动触发**：M2 的增量上报 / 空闲软关闭 / heartbeat 对账只有设计，没实现
 - **task 状态自动推导**：`task_derive` 未写
 - **注入命中率**：需要读取侧埋点
 - **上线前必须**：首次显式授权页、原文留存期、会话内隐私内容边界（D19 遗留）
+- **DSH 插件形态**：本会话缺 `plugin_manager` / `cordis_inspect_*` 工具，装不了；watcher 是替代方案
 
 ## 切换到真实 DeepSeek
 
@@ -172,6 +172,31 @@ tests/fixtures/sessions/ 5 个模拟会话 + manifest
 | verify_strength 确定性计算 | MCP server、DSH 插件、CI 触发 |
 | 注入预算预览 `/api/context` | 覆盖率对账、度量看板 |
 | 撤回接口 | 并发冲突的版本号乐观锁 |
+
+## 客户端自动触发（M2）
+
+```bash
+node tools/watcher.mjs --once                    # 扫一遍就退出（适合挂计划任务）
+node tools/watcher.mjs --interval 300            # 每 5 分钟扫一次
+node tools/watcher.mjs --once --dry-run          # 只看会做什么
+node tools/watcher.mjs --root D:\some\sessions   # 指定扫描目录
+```
+
+触发逻辑：
+
+| 环节 | 规则 |
+|---|---|
+| **主触发** | **空闲软关闭**——文件 N 分钟（默认 30）没变化且 ≥3 轮对话，才认为会话"结束"。不存在可靠的关闭事件，只能用时间替代 |
+| 去重 | 记录每个文件的大小，没变就跳过，不会重复蒸馏 |
+| 心跳 | 每轮给每个会话打一次心跳（只报"在哪个目录"，不报内容） |
+| 项目/主干校验 | 复用 `ingest.mjs`：无 remote 跳过、未合入主干跳过，**都不解压正文** |
+
+覆盖率对账：
+
+```bash
+curl "http://127.0.0.1:8772/api/heartbeats?missing=true"   # 有心跳但从没上报的
+curl http://127.0.0.1:8772/api/metrics | jq .rates.覆盖率
+```
 
 ## 灌演示数据（不调模型、不花钱）
 

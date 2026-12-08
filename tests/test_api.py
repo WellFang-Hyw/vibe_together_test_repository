@@ -183,3 +183,36 @@ def test_board_layers(client):
 
     l3 = client.get("/", params={"repo": KEY, "view": "task"}).text
     assert "任务与缺陷" in l3
+
+
+# ── 心跳与覆盖率（M2）────────────────────────────────────────
+
+def test_heartbeat_requires_client_id(client):
+    assert client.post("/api/heartbeats", json={"author": "a"}).status_code == 400
+
+
+def test_heartbeat_upsert_and_coverage(client):
+    """同一 client+session 重复心跳只更新 last_seen，不会产生多行。"""
+    body = {"client_id": "c1", "author": "alice", "session_key": "s1", "cwd": "C:/repo"}
+    first = client.post("/api/heartbeats", json=body).json()
+    assert first["total"] == 1 and first["coverage"] == 0.0
+
+    second = client.post("/api/heartbeats", json=body).json()
+    assert second["total"] == 1, "重复心跳不应新增行"
+
+    items = client.get("/api/heartbeats").json()["items"]
+    assert len(items) == 1 and items[0]["session_key"] == "s1"
+    assert items[0]["reported_session_id"] is None
+
+
+def test_ingest_marks_heartbeat_reported(client):
+    """会话上报后，覆盖率应把它算作已上报（否则永远算漏）。"""
+    client.post("/api/heartbeats", json={"client_id": "c1", "author": "alice",
+                                         "session_key": "s1", "cwd": "/repo"})
+    body = _payload(CLAIM, client_id="c1", session_key="s1")
+    assert client.post("/api/sessions", json=body).status_code == 200
+
+    items = client.get("/api/heartbeats").json()["items"]
+    assert items[0]["reported_session_id"] is not None
+    m = client.get("/api/metrics").json()
+    assert m["rates"]["覆盖率"] == 1.0
