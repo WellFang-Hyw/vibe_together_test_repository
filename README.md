@@ -176,5 +176,12 @@ tests/fixtures/sessions/ 5 个模拟会话 + manifest
 ## 跑测试
 
 ```bash
-python -m pytest -q
+python -m pytest -q          # 57 passed
 ```
+
+| 文件 | 覆盖 |
+|---|---|
+| `tests/test_pipeline.py` | 脱敏、锚点、门禁、verify_strength、蒸馏分段与上限、归并（含跨项目隔离）、发布 / 预览 / 缺陷、注入预算、导出、code_ref 校验、生命周期、git 主干判定、MCP 协议 |
+| `tests/test_api.py` | 真实路由：入参拒收（无项目 / 无事件 / 未合并）、入库、门禁拦截、预览不写库、context / export / metrics、缺陷创建与关闭、commit hook、控制台与三层看板 |
+
+`tests/conftest.py` 把 provider 钉死为 `stub`，**测试期间不会访问真实模型**。

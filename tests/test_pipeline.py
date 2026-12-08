@@ -375,6 +375,158 @@ def test_publish_stores_commit_sha(tmp_path):
     assert row["bind_type"] == "commit"
 
 
+# ── 注入预算 ────────────────────────────────────────────────
+
+def test_context_pinned_always_included(tmp_path, monkeypatch):
+    """pinned 不吃预算，永远注入。"""
+    from app.retrieval import context as ctxmod
+    conn = _seed(tmp_path)
+    conn.execute("UPDATE claims SET pinned=1 WHERE subject='部署'")
+    conn.commit()
+    monkeypatch.setattr(ctxmod, "CTX_MAX_CLAIMS", 1)
+    ctx = ctxmod.build_context(conn, files=[], limit=1)
+    assert [p["subject"] for p in ctx["pinned"]] == ["部署"]
+
+
+def test_context_respects_limit(tmp_path):
+    from app.retrieval.context import build_context
+    conn = _seed(tmp_path)
+    ctx = build_context(conn, files=[], limit=1)
+    assert len(ctx["context"]) == 1
+    # 超出预算的进目录，一条都不丢
+    assert len(ctx["catalog"]) == 3 - 1 - len(ctx["pinned"])
+
+
+def test_context_filters_by_repo(tmp_path):
+    from app.retrieval.context import build_context
+    conn = _seed(tmp_path)
+    conn.execute("UPDATE claims SET repo='github.com/other/x' WHERE subject='部署'")
+    conn.commit()
+    ctx = build_context(conn, files=[], repo="github.com/o/r")
+    subjects = [c["subject"] for c in ctx["context"]]
+    assert "部署" not in subjects and "构建" in subjects
+
+
+def test_context_excludes_filtered_blast(tmp_path, monkeypatch):
+    """注入侧按 INJECT 档位过滤：只放 high 时，low 的影响面不该出现。"""
+    from app.retrieval import context as ctxmod
+    conn = _seed(tmp_path)
+    monkeypatch.setattr(ctxmod, "BLAST_INJECT_ALLOW", {"high"})
+    ctx = ctxmod.build_context(conn, files=[])
+    subjects = [c["subject"] for c in ctx["context"]]
+    assert "order 模块" not in subjects
+
+
+# ── 其他单元 ────────────────────────────────────────────────
+
+def test_export_marks_main_default(tmp_path):
+    from app.export import export_markdown
+    from app.pipeline import publish
+    conn = _seed(tmp_path)
+    anchors = {"files_read": [], "files_written": [], "commands": [], "test_setups": []}
+    publish.publish_claims(1, 1, [{"kind": "fact", "subject": "零改", "predicate": "p",
+                                   "value": "v", "scope": "全环境", "verified": False,
+                                   "blast_radius": "low"}], anchors, conn=conn, repo="github.com/o/r")
+    md = export_markdown(conn, "github.com/o/r")
+    assert "主干默认" in md
+
+
+def test_verify_passes_when_file_exists(tmp_path):
+    from app.pipeline.verify import verify_repo
+    conn = _seed(tmp_path)
+    checkout = tmp_path / "checkout"
+    (checkout / "src").mkdir(parents=True)
+    (checkout / "src" / "a.ts").write_text("x", encoding="utf-8")
+    conn.execute("INSERT INTO sessions (author_id,agent_app,capture_mode,repo,git_path,status) "
+                 "VALUES (1,'dsh','plugin','github.com/o/r',?,'published')", (str(checkout),))
+    conn.execute("UPDATE claims SET code_ref=? WHERE subject='构建'", ('{"file":"src/a.ts"}',))
+    conn.commit()
+    r = verify_repo(conn, "github.com/o/r")
+    assert r["passed"] == 1 and r["stale"] == 0
+    assert conn.execute("SELECT state FROM claims WHERE subject='构建'").fetchone()["state"] == "active"
+
+
+def test_verify_skips_without_checkout(tmp_path):
+    from app.pipeline.verify import verify_repo
+    conn = _seed(tmp_path)
+    r = verify_repo(conn, "github.com/o/r")
+    assert r["skipped"] is True and r["reason"] == "no_local_checkout"
+
+
+def test_lifecycle_closes_overdue_dispute(tmp_path):
+    from app.pipeline.lifecycle import dispute_timeout
+    conn = _seed(tmp_path)
+    conn.execute("UPDATE claims SET state='disputed', dispute_deadline=datetime('now','-1 day') "
+                 "WHERE subject='部署'")
+    conn.commit()
+    assert dispute_timeout(conn)["closed_disputes"] == 1
+    assert conn.execute("SELECT state FROM claims WHERE subject='部署'").fetchone()["state"] == "archived"
+
+
+def test_merge_candidates_scoped_to_repo(tmp_path):
+    """跨项目的相似主题不能被合并——它们是不同仓的知识。"""
+    from app.pipeline import merge
+    conn = _seed(tmp_path)
+    conn.execute("UPDATE claims SET repo='gitcode.com/other/x' WHERE subject='部署'")
+    conn.commit()
+    cand = [{"subject": "部署", "predicate": "注意事项", "value": "改完必须 reload",
+             "kind": "decision", "scope": "全环境", "verified": False}]
+    decisions = merge.decide(conn, cand, provider="stub", repo="github.com/o/r")
+    assert decisions[0]["op"] == "new"
+
+
+def test_project_helpers():
+    from app.project import local_folder, normalize_remote, project_host, project_name
+    key = normalize_remote("https://github.com/Owner/Repo.git")
+    assert project_host(key) == "github.com"
+    assert project_name(key) == "owner/repo"
+    assert local_folder(r"D:\work\myrepo") == "myrepo"
+    assert local_folder("") == ""
+
+
+def test_issues_filtered_by_repo(tmp_path):
+    from app.pipeline import publish
+    from app import issues
+    conn = _seed(tmp_path)
+    anchors = {"files_read": [], "files_written": [], "commands": [], "test_setups": []}
+    for repo in ("github.com/o/r", "github.com/o/other"):
+        publish.publish_claims(1, 1, [{"kind": "fact", "subject": f"缺陷-{repo}", "predicate": "p",
+                                       "value": "v", "scope": "全环境", "verified": False,
+                                       "blast_radius": "high", "is_issue": True}],
+                               anchors, conn=conn, repo=repo)
+    assert len(issues.list_open_issues(conn, "github.com/o/r")) == 1
+
+
+def test_redact_catches_internal_ip():
+    from app.pipeline.redact import redact
+    out, hits = redact("连 192.168.1.20:5432 试试")
+    assert "192.168.1.20" not in out and hits
+
+
+def test_extract_caps_claims_per_segment(monkeypatch):
+    """每段条数上限不能被绕过（长会话易在单段吐一堆低质条目）。"""
+    from app.pipeline import extract as ex
+    monkeypatch.setattr(ex, "MAX_CLAIMS_PER_SEGMENT", 2)
+    ev = [{"type": "message", "role": "assistant",
+           "text": "\n".join(f"[claim] fact | s{i} | p | v | 全环境 | " for i in range(10))}]
+    claims, errors = ex.extract_claims(ev, provider="stub")
+    assert len(claims) == 2 and errors == []
+
+
+def test_mcp_get_and_unknown_method(tmp_path, monkeypatch):
+    from app import db as dbmod
+    db = tmp_path / "t.db"
+    dbmod.init_db(db)
+    monkeypatch.setattr("app.mcp_server.connect", lambda *a, **k: dbmod.connect(db))
+    from app.mcp_server import call_tool, handle
+
+    out = call_tool("memory_get", {"ids": [1]})
+    assert out["content"][0]["type"] == "text"
+
+    bad = handle({"jsonrpc": "2.0", "id": 9, "method": "no/such"})
+    assert bad["error"]["code"] == -32601
+
+
 def test_zero_change_claim_is_main_default(tmp_path):
     """零改动会话（无 commit）产出的 claim 记 main_default，且之后被 commit 确认会升级。"""
     from app.pipeline import publish
