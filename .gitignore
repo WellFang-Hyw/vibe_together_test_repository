@@ -24,3 +24,7 @@ node_modules/
 Thumbs.db
 .idea/
 .vscode/
+
+# 本地临时脚本
+_*.py
+_*.mjs
