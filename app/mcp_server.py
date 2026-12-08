@@ -58,7 +58,8 @@ TOOLS = [
     },
     {
         "name": "memory_report",
-        "description": "上报一条新知识。必须带 repo（项目 key）；无项目归属一律拒绝。",
+        "description": "上报一条新知识。必须带 repo（项目 key）；无项目归属一律拒绝。"
+                       "as_issue=true 时同时建一条待修缺陷（缺陷的事实进 claim，状态进 task）。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -69,6 +70,7 @@ TOOLS = [
                 "kind": {"type": "string", "enum": ["fact", "decision", "open"]},
                 "scope": {"type": "string"},
                 "blast_radius": {"type": "string", "enum": ["high", "low"]},
+                "as_issue": {"type": "boolean", "description": "这是当前系统尚未修复的缺陷"},
             },
             "required": ["repo", "subject", "predicate", "value"],
         },
@@ -138,6 +140,7 @@ def call_tool(name: str, args: dict) -> dict:
             "blast_radius": args.get("blast_radius") or "low",
             "verified": False,   # agent 自述不算验证（D9）
             "code_ref": None,
+            "is_issue": bool(args.get("as_issue")),
         }
         with connect() as conn:
             author = conn.execute(

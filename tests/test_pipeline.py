@@ -196,6 +196,8 @@ def _seed(tmp_path, repo="github.com/o/r"):
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("INSERT INTO users (id,name) VALUES (1,'u')")
+    conn.execute("INSERT INTO sessions (id,author_id,agent_app,capture_mode,status) "
+                 "VALUES (1,1,'dsh','plugin','published')")
     for s, p, v, kind, blast in [
         ("构建", "命令", "pnpm -w build", "fact", "high"),
         ("部署", "注意事项", "改完必须 reload", "decision", "high"),
@@ -262,7 +264,9 @@ def test_metrics_computes_rates(tmp_path):
     m = compute(conn)
     assert m["claims"]["total"] == 3
     assert m["claims"]["active"] == 3
-    assert m["rates"]["门禁拦截率"] == 0.5
+    s = m["sessions"]
+    assert s["gated_out"] == 1
+    assert m["rates"]["门禁拦截率"] == round(s["gated_out"] / s["total"], 3)
     assert m["rates"]["失败类表述占比"] is not None
 
 
@@ -287,6 +291,43 @@ def test_mcp_report_rejects_without_repo(tmp_path, monkeypatch):
     from app.mcp_server import call_tool
     out = call_tool("memory_report", {"subject": "x", "predicate": "y", "value": "z"})
     assert "拒绝上报" in out["content"][0]["text"]
+
+
+def test_issue_creates_task_and_can_resolve(tmp_path):
+    """缺陷：事实进 claim，状态进 task；重复上报不重复建。"""
+    from app.db import connect
+    from app.pipeline import publish
+    from app import issues
+
+    conn = _seed(tmp_path)
+    anchors = {"files_read": [], "files_written": [], "commands": [], "test_setups": []}
+    claim = {"kind": "fact", "subject": "webhook 幂等", "predicate": "多实例下",
+             "value": "去重状态在进程内 Map，多实例失效", "scope": "多实例部署",
+             "verified": False, "blast_radius": "high", "is_issue": True}
+    res = publish.publish_claims(1, 1, [claim], anchors, conn=conn, repo="github.com/o/r")
+    assert res[0]["issue_task_id"]
+
+    opens = issues.list_open_issues(conn)
+    assert len(opens) == 1
+    assert opens[0]["claim_id"] == res[0]["claim_id"]
+
+    # 同一 claim 再上报一次，不应重复建 task
+    publish.publish_claims(1, 1, [claim], anchors, conn=conn, repo="github.com/o/r")
+    assert len(issues.list_open_issues(conn)) == 1
+
+    r = issues.resolve(conn, opens[0]["task_id"])
+    assert r["ok"] and issues.list_open_issues(conn) == []
+
+
+def test_issue_not_created_in_preview(tmp_path):
+    from app.pipeline import publish
+    from app import issues
+    conn = _seed(tmp_path)
+    anchors = {"files_read": [], "files_written": [], "commands": [], "test_setups": []}
+    claim = {"kind": "fact", "subject": "缺陷A", "predicate": "触发", "value": "v",
+             "scope": "全环境", "verified": False, "blast_radius": "low", "is_issue": True}
+    publish.publish_claims(1, 1, [claim], anchors, conn=conn, repo="github.com/o/r", preview=True)
+    assert issues.list_open_issues(conn) == []
 
 
 def test_normalize_remote_variants():

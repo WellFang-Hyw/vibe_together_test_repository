@@ -79,7 +79,7 @@ python -m app.mcp_server          # stdio，newline-delimited JSON-RPC
 | `memory_load_context` | 开工加载：pinned 红线 + 高相关正文 + 其余目录 |
 | `memory_search` | 关键词检索 |
 | `memory_get` | 按 id 展开全文（含 scope / 验证强度 / 影响面） |
-| `memory_report` | 上报一条：**必须带 repo**，无归属直接拒绝 |
+| `memory_report` | 上报一条：**必须带 repo**，无归属直接拒绝；`as_issue=true` 同时建待修缺陷 |
 | `memory_task_list` | 进度视图 |
 | `memory_handoff` | 交接包 |
 
@@ -93,6 +93,7 @@ python -m app.mcp_server          # stdio，newline-delimited JSON-RPC
 | `POST /api/projects/verify` | 回源码校验，不存在的 code_ref 标 stale（D3） |
 | `POST /api/admin/scan` | 生命周期巡检：归档僵尸 stale、关闭超时 disputes（D14） |
 | `GET /api/metrics` | 撤回率 / 门禁拦截率 / 空输出率 / 表述极性 / 覆盖率 |
+| `GET /api/issues` · `POST /api/issues/{id}/resolve` | 未修复缺陷列表 / 关闭 |
 | `GET /console` | 会话控制台：设置 git 路径 + 两个实体按钮 |
 
 ## 里程碑完成情况

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from ..db import connect, dumps
 from ..config import BLAST_PUBLISH_ALLOW, blast_key
+from .. import issues
 
 
 def calc_verify_strength(scope: str, has_verification: bool, has_code_ref: bool,
@@ -122,9 +123,14 @@ def publish_claims(session_id: int, author_id: int, claims: list[dict],
                    (claim_id,session_id,extract_pos,is_verification) VALUES (?,?,?,?)""",
                 (claim_id, session_id, f"rev{rev}", 1 if is_ver else 0),
             )
+            # 缺陷：claim 记事实，同时建一条 task 跟踪状态（D16）
+            if c.get("is_issue") and not preview:
+                issue_id = issues.create_issue(conn, claim_id, subject, predicate, value, author_id)
+            else:
+                issue_id = None
             results.append({"claim_id": claim_id, "action": action, "subject": subject,
                             "predicate": predicate, "verify_strength": strength,
-                            "blast_radius": blast})
+                            "blast_radius": blast, "issue_task_id": issue_id})
         return results
     finally:
         if own:

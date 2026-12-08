@@ -72,6 +72,7 @@ def _stub(seg: list[dict]) -> list[dict]:
                 "value": value, "scope": scope, "verified": verified,
                 "code_ref": None,
                 "blast_radius": parts[6] if len(parts) > 6 and parts[6] else "low",
+                "is_issue": len(parts) > 7 and parts[7].lower() in {"issue", "true", "yes"},
             })
     return claims
 
@@ -97,9 +98,12 @@ PROMPT = """你在从一次开发会话中抽取可复用的项目知识。只�
     high = 别人按它做会静默出错（接口契约、数据格式、构建/发布命令、危险动作、密钥红线）；
     low  = 只有开发者本人用，或代码里本来就能读到。
     拿不准填 low。
+12. is_issue：这条描述的是「当前系统里存在、且尚未修复的缺陷」时填 true，否则 false。
+    典型特征：某条件下会出错 / 失效 / 超时 / 数据不一致，且会话里没看到已经修掉的证据。
+    单纯的「怎么用」不算缺陷。
 
 输出每项的字段：
-{"kind","subject","predicate","value","scope","verified","code_ref","blast_radius"}
+{"kind","subject","predicate","value","scope","verified","code_ref","blast_radius","is_issue"}
 code_ref 形如 {"file":"相对路径","symbol":"可选"}，没有就给 null。
 
 --- 会话片段 ---
@@ -143,6 +147,7 @@ def _deepseek(seg: list[dict]) -> list[dict]:
             "verified": bool(c.get("verified")),
             "code_ref": c.get("code_ref") or None,
             "blast_radius": str(c.get("blast_radius") or "low"),
+            "is_issue": bool(c.get("is_issue")),
         })
     return out
 

@@ -14,6 +14,7 @@ from .db import connect, dumps, init_db, loads
 from .config import (BLAST_INJECT_ALLOW, BLAST_PUBLISH_ALLOW, CATALOG_MAX, CTX_MAX_CLAIMS,
                      CTX_TOKEN_BUDGET, ROOT, blast_key)
 from .export import export_markdown
+from . import issues as issues_mod
 from .metrics import compute as compute_metrics
 from .pipeline import anchor as anchor_mod
 from .pipeline import gate as gate_mod
@@ -361,6 +362,23 @@ def console(request: Request):
     return TEMPLATES.TemplateResponse(request, "console.html", {"sessions": sessions})
 
 
+@app.get("/api/issues")
+def list_issues(repo: str | None = None) -> dict:
+    """未修复的缺陷（task 未关闭）。缺陷的事实是 claim，状态是 task。"""
+    with connect() as conn:
+        items = issues_mod.list_open_issues(conn, normalize_remote(repo) if repo else None)
+    return {"count": len(items), "items": items}
+
+
+@app.post("/api/issues/{task_id}/resolve")
+def resolve_issue(task_id: int) -> dict:
+    with connect() as conn:
+        r = issues_mod.resolve(conn, task_id)
+    if not r.get("ok"):
+        raise HTTPException(404, r.get("reason") or "not found")
+    return r
+
+
 @app.get("/api/metrics")
 def metrics() -> dict:
     with connect() as conn:
@@ -594,6 +612,8 @@ def index(request: Request, repo: str | None = None, kind: str | None = None,
     }
     kinds = {k: sum(1 for c in claims if c["kind"] == k and c["state"] == "active")
              for k in ("fact", "decision", "open")}
+    with connect() as conn:
+        open_issues = issues_mod.list_open_issues(conn, repo or None)
 
     return TEMPLATES.TemplateResponse(request, "dashboard.html", {
         "claims": view,
@@ -601,6 +621,7 @@ def index(request: Request, repo: str | None = None, kind: str | None = None,
         "sessions": sessions[:12],
         "stats": stats,
         "kinds": kinds,
+        "open_issues": open_issues,
         "projects": sorted(projects.values(), key=lambda p: -p["claims"]),
         "people": sorted(people.values(), key=lambda p: -p["sessions"]),
         "blast_publish": ",".join(sorted(BLAST_PUBLISH_ALLOW)),
